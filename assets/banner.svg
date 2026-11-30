@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="476" viewBox="0 0 1280 476" role="img" aria-labelledby="t d">
   <title id="t">Dragonwilds Trainer</title>
-  <desc id="d">Open source trainer for RuneScape: Dragonwilds, with its in-game panel of nine switches.</desc>
+  <desc id="d">Open source trainer for RuneScape: Dragonwilds, with its in-game panel of eleven switches.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0e1311"/>
@@ -20,22 +20,24 @@
     </g>
     <g id="off"><rect x="0.75" y="0.75" width="16.5" height="16.5" rx="4" fill="none" stroke="#6b5f52" stroke-width="1.5"/></g>
   </defs>
-  <rect width="1280" height="420" fill="url(#bg)"/>
-  <rect width="1280" height="420" fill="url(#moss)"/>
-  <rect width="1280" height="420" fill="url(#ember)"/>
+  <rect width="1280" height="476" fill="url(#bg)"/>
+  <rect width="1280" height="476" fill="url(#moss)"/>
+  <rect width="1280" height="476" fill="url(#ember)"/>
 
   <g font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+    <g transform="translate(0 28)">
     <rect x="72" y="92" width="246" height="30" rx="15" fill="none" stroke="#4d6b57" stroke-width="1.2"/>
     <text x="195" y="112" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="2" fill="#8fc0a1">OPEN SOURCE · RUST</text>
     <text x="70" y="196" font-size="66" font-weight="700" fill="#f3ede4" letter-spacing="-1">Dragonwilds Trainer</text>
     <text x="72" y="244" font-size="24" fill="#c3b7a6">An in-game panel for RuneScape: Dragonwilds</text>
-    <text x="72" y="280" font-size="19" fill="#8f8577">Press Esc · nine switches · English &amp; Português</text>
+    <text x="72" y="280" font-size="19" fill="#8f8577">Press Esc · eleven switches · English &amp; Português</text>
     <text x="72" y="368" font-size="14" fill="#6f675c">Unofficial fan project. Not endorsed by or affiliated with Jagex.</text>
+    </g>
 
     <rect x="1180" y="22" width="44" height="44" rx="8" fill="#2a221b" stroke="#e0782f" stroke-width="1.5"/>
     <text x="1202" y="50" text-anchor="middle" font-size="16" font-weight="700" fill="#f3ede4">DW</text>
 
-    <rect x="806" y="80" width="418" height="322" rx="10" fill="#15120f" fill-opacity="0.96" stroke="#3a3127"/>
+    <rect x="806" y="80" width="418" height="374" rx="10" fill="#15120f" fill-opacity="0.96" stroke="#3a3127"/>
     <path d="M806 90a10 10 0 0 1 10-10h398a10 10 0 0 1 10 10v26H806z" fill="#231c16"/>
     <text x="826" y="104" font-size="15" font-weight="600" fill="#e9e1d5">Dragonwilds Trainer</text>
     <g font-size="15" fill="#d9cfc1">
@@ -46,10 +48,12 @@
       <use href="#on" x="828" y="232"/><text x="858" y="246">Infinite stamina</text>
       <use href="#on" x="828" y="258"/><text x="858" y="272">Infinite special charge</text>
       <use href="#off" x="828" y="284"/><text x="858" y="298" fill="#a39888">One hit (any weapon or spell)</text>
-      <use href="#on" x="828" y="310"/><text x="858" y="324">Zero weight</text>
-      <use href="#off" x="828" y="336"/><text x="858" y="350" fill="#a39888">Free build (no materials)</text>
+      <use href="#off" x="828" y="310"/><text x="858" y="324" fill="#a39888">Damage x10</text>
+      <use href="#on" x="828" y="336"/><text x="858" y="350">Zero weight</text>
+      <use href="#off" x="828" y="362"/><text x="858" y="376" fill="#a39888">Free build (no materials)</text>
+      <use href="#off" x="828" y="388"/><text x="858" y="402" fill="#a39888">Free crafting (no materials)</text>
     </g>
-    <line x1="826" y1="366" x2="1204" y2="366" stroke="#3a3127"/>
-    <text x="828" y="387" font-size="13" fill="#7d7366">Player found</text>
+    <line x1="826" y1="418" x2="1204" y2="418" stroke="#3a3127"/>
+    <text x="828" y="439" font-size="13" fill="#7d7366">Player found</text>
   </g>
 </svg>

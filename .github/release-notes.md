@@ -7,8 +7,8 @@
 4. Load your world and press `Esc`: click the **DW** icon in the top-right corner.
 
 ### New in this version
-- **Free build**: building pieces you have already unlocked cost no materials. Off by default.
-- **One hit** kills now drop their loot.
+- **Damage x10**: every blow you land deals ten times its damage, and kills drop their loot. Off by default; with one hit on, one hit wins.
+- **Free crafting**: recipes you have already unlocked, at every workbench and station, cost no materials. Off by default.
 
 To uninstall, delete `version.dll` and the `dw-trainer` folder next to it.
 `SHA256SUMS.txt` holds the file's checksum; `gh attestation verify version.dll -R gustavczar/dragonwilds-trainer` proves it was built from this tag by GitHub Actions.
@@ -24,8 +24,8 @@ To uninstall, delete `version.dll` and the `dw-trainer` folder next to it.
 4. Carregue o seu mundo e aperte `Esc`: clique no ícone **DW** no canto superior direito.
 
 ### Novidades desta versão
-- **Construção livre**: as peças que você já desbloqueou não gastam material. Vem desligada.
-- Os inimigos mortos com o **One Hit** agora soltam os itens.
+- **Dano x10**: cada golpe seu causa dez vezes o dano, e os inimigos mortos soltam os itens. Vem desligado; com o One Hit ligado, vale o One Hit.
+- **Craft livre**: as receitas que você já desbloqueou, em qualquer bancada ou estação, não gastam material. Vem desligado.
 
 Para desinstalar, apague o `version.dll` e a pasta `dw-trainer` ao lado dele.
 

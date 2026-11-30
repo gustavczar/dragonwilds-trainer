@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Dragonwilds Trainer: an in-game panel with nine switches for RuneScape: Dragonwilds" width="100%">
+  <img src="assets/banner.svg" alt="Dragonwilds Trainer: an in-game panel with eleven switches for RuneScape: Dragonwilds" width="100%">
 </p>
 
 <p align="center">
@@ -37,8 +37,10 @@ from a small panel. No launcher, no installer, nothing running outside the game.
 | Infinite stamina | on | Keeps stamina full. |
 | Infinite special charge | on | Keeps the blue bar under your health full, for special abilities. |
 | One hit | off | Any enemy you hit with any weapon or spell dies a moment later, and drops its loot as usual. |
+| Damage x10 | off | Every blow you land deals ten times its damage, with any weapon or spell; kills drop their loot as usual. With one hit on, one hit wins. Trees and ore nodes take it too. |
 | Zero weight | on | Carried items weigh nothing. |
 | Free build | off | Building pieces you have already unlocked cost no materials. Locked pieces stay locked. In a world someone else hosts it may not apply. |
+| Free crafting | off | Recipes you have already unlocked, at every workbench and station, cost no materials; furnaces smelt without ore. Locked recipes stay locked. In a world someone else hosts it may not apply. |
 
 Your choices are saved in `dw-trainer/settings.json` and come back the next time you play.
 The panel speaks English or Portuguese: it follows your Windows display language,

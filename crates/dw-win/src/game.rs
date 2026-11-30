@@ -81,8 +81,8 @@ struct Game {
     off: Offsets,
     item_class: u64,
     item_data_class: u64,
-    /// BuildingPieceData class and the offset of its `Requirements` (TArray<ResourceRequirement>).
-    pieces: Option<(u64, u64)>,
+    /// Material lists the free build and free craft switches empty, in [`COST_LISTS`] order.
+    costs: [Option<CostList>; 2],
     set_immortal: Option<FunctionInfo>,
     set_can_die: Option<FunctionInfo>,
     set_stack: Option<FunctionInfo>,
@@ -95,6 +95,17 @@ struct Game {
     credit: Option<Credit>,
     state: Mutex<State>,
 }
+
+/// A data asset class and the offset of its material list (a TArray).
+#[derive(Clone, Copy)]
+struct CostList {
+    class: u64,
+    field: u64,
+}
+
+/// (class, material list, what the log calls one asset): building pieces, then recipes.
+/// `RecipeData` covers every workbench and station, rune recipes included.
+const COST_LISTS: [(&str, &str, &str); 2] = [("BuildingPieceData", "Requirements", "pieces"), ("RecipeData", "ItemsConsumed", "recipes")];
 
 /// Where an AI keeps who hurt it. The game's loot code
 /// (`LootDropComponent::GetAllPlayersDeservingRewards(true)`) rewards only the
@@ -126,11 +137,12 @@ struct State {
     immortal: Option<u64>,
     /// Damage events logged for the current player (the first few, as evidence).
     damage_logged: u32,
-    /// Actors the player hit with one hit on; the next tick finishes any still alive.
-    doomed: Vec<(u64, Instant)>,
+    /// Actors the player hit with one hit or damage x10 on, when, and their health
+    /// before the blow; a later tick finishes them or adds the extra damage.
+    doomed: Vec<(u64, Instant, Option<f32>)>,
     finishes_logged: u32,
-    /// Original requirement count of every BuildingPieceData we emptied.
-    requirements: HashMap<u64, i32>,
+    /// Original list length of every asset we emptied, per [`COST_LISTS`] entry.
+    requirements: [HashMap<u64, i32>; 2],
     /// Original weight of every ItemData we zeroed.
     weights: HashMap<u64, f32>,
     /// One-time log lines already written for the current player.
@@ -212,7 +224,9 @@ pub fn init(objects: u64, names: u64) -> Result<(), String> {
         credit,
         item_class: r.find_type("Item").ok_or("class Item not found")?,
         item_data_class: r.find_type("ItemData").ok_or("class ItemData not found")?,
-        pieces: r.find_type("BuildingPieceData").zip(prop("BuildingPieceData", "Requirements").ok()),
+        costs: COST_LISTS.map(|(class, field, _)| {
+            Some(CostList { class: r.find_type(class)?, field: prop(class, field).ok()? })
+        }),
         set_immortal: func("HealthComponent", "SetIsImmortal"),
         set_can_die: func("HealthComponent", "SetCanDie"),
         set_stack: func("Item", "SetStackSize"),
@@ -238,8 +252,10 @@ pub fn init(objects: u64, names: u64) -> Result<(), String> {
             log::line(&format!("function {name} not found; its feature stays off"));
         }
     }
-    if game.pieces.is_none() {
-        log::line("BuildingPieceData.Requirements not found; free build stays off");
+    for ((class, field, _), c) in COST_LISTS.iter().zip(&game.costs) {
+        if c.is_none() {
+            log::line(&format!("{class}.{field} not found; its free switch stays off"));
+        }
     }
     GAME.set(game).map_err(|_| "init ran twice".to_string())
 }
@@ -428,8 +444,8 @@ pub fn tick() {
     if t.infinite_special {
         top_up(g, &mut st, &p, "SpecialChargeAttribute", "MaxSpecialChargeAttribute");
     }
-    if t.one_hit && !st.doomed.is_empty() {
-        finish_doomed(g, &mut st);
+    if (t.one_hit || t.damage_x10) && !st.doomed.is_empty() {
+        finish_doomed(g, &mut st, t.one_hit);
     }
     if let (true, Some(magic)) = (t.no_cooldown, live(p.magic)) {
         cooldowns(g, magic);
@@ -517,7 +533,7 @@ pub fn before_call(index: usize, obj: u64, params: u64) {
     if PAUSED.load(Ordering::Relaxed) {
         return;
     }
-    let one_hit = active_toggles().one_hit;
+    let t = active_toggles();
     let Ok(mut st) = g.state.try_lock() else { return };
     let Some((pc, pawn)) = st.player.as_ref().map(|p| (p.pc, p.pawn)) else { return };
     let event = params + watch.event_offset;
@@ -544,27 +560,50 @@ pub fn before_call(index: usize, obj: u64, params: u64) {
             g.label(hc),
         ));
     }
-    if !one_hit || !mine || amount <= 0.0 {
+    if !(t.one_hit || t.damage_x10) || !mine || amount <= 0.0 {
         return;
     }
-    if let Some(actor) = target.filter(|a| !st.doomed.iter().any(|(d, _)| d == a)) {
+    // Several blows before the next tick: the first one's health is the baseline,
+    // so the measured loss covers them all.
+    if let Some(actor) = target.filter(|a| !st.doomed.iter().any(|(d, ..)| d == a)) {
         if st.doomed.len() < 32 {
-            st.doomed.push((actor, Instant::now()));
+            st.doomed.push((actor, Instant::now(), hp));
         }
     }
 }
 
-/// One hit, part 2 (game thread): once the game has credited the player with
-/// the blow, any actor still alive gets its health component's
-/// DecreaseHealth(999999). The credit makes the kill drop its loot.
-fn finish_doomed(g: &Game, st: &mut State) {
+/// One hit / damage x10, part 2 (game thread): once the game has credited the
+/// player with the blow, an actor still alive gets its health component's
+/// DecreaseHealth: 999999 for one hit, 9x what the blow took for damage x10
+/// (an attribute multiplier did not work: the effective value stayed at 1.15).
+/// The credit makes the kill drop its loot.
+fn finish_doomed(g: &Game, st: &mut State, one_hit: bool) {
     let (Some(decrease), Some(is_dead)) = (&g.decrease_health, &g.is_dead) else { return };
     let pawn = st.player.as_ref().map_or(0, |p| p.pawn);
-    for (actor, hit) in std::mem::take(&mut st.doomed) {
+    let health_of = |hc: u64| g.get_health.as_ref().and_then(|f| returned_f32(hc, f));
+    for (actor, hit, before) in std::mem::take(&mut st.doomed) {
+        let waiting = hit.elapsed().as_secs_f32() < features::ONE_HIT_GRACE_SECONDS && g.r.is_object(actor);
         // Wait until the game credits the player with the blow (loot follows
         // the damage instigators), at most the grace time.
-        if hit.elapsed().as_secs_f32() < features::ONE_HIT_GRACE_SECONDS && g.r.is_object(actor) && !g.hurt_by_player(actor, pawn) {
-            st.doomed.push((actor, hit));
+        if waiting && !g.hurt_by_player(actor, pawn) {
+            st.doomed.push((actor, hit, before));
+            continue;
+        }
+        if !one_hit {
+            let Some(hc) = g.health_component(actor).filter(|_| g.r.is_object(actor)) else { continue };
+            let (Some(before), Some(now)) = (before, health_of(hc)) else { continue };
+            let extra = features::extra_damage(before, now);
+            if extra <= 0.0 && waiting {
+                st.doomed.push((actor, hit, Some(before))); // the blow has not landed yet
+                continue;
+            }
+            if extra > 0.0 && dead(hc, is_dead) == Some(false) {
+                call_with(hc, decrease, "FloatProperty", &extra.to_le_bytes());
+                if st.finishes_logged < 5 {
+                    st.finishes_logged += 1;
+                    log::line(&format!("x10: {} hp {before} -> {now}, +{extra} -> {:?}", g.label(Some(actor)), health_of(hc)));
+                }
+            }
             continue;
         }
         if !g.r.is_object(actor) {
@@ -747,28 +786,36 @@ pub fn weights_pass() {
     }
 }
 
-/// Background thread, every 20 s: while free build is on, empties the material
-/// list (`Requirements`, its TArray count set to 0) of every BuildingPieceData;
-/// switched off, the original counts come back. Unlocks live elsewhere, so only
-/// pieces the player has unlocked can be built. Called every 2 s; between full
-/// passes (`full`) it only runs when the switch changed, so a flip applies fast.
+/// Background thread, every 20 s: while free build (free craft) is on, empties
+/// the material list of every BuildingPieceData (RecipeData): its TArray count
+/// is set to 0. Switched off, the original counts come back. Unlocks live
+/// elsewhere, so only what the player has unlocked can be built or crafted.
+/// Called every 2 s; between full passes (`full`) a list only runs when its
+/// switch changed, so a flip applies fast.
 pub fn requirements_pass(full: bool) {
-    static WAS_ON: AtomicBool = AtomicBool::new(false);
+    static WAS_ON: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
     let Some(g) = GAME.get() else { return };
-    let Some((class, field)) = g.pieces else { return };
     if PAUSED.load(Ordering::Relaxed) {
         return;
     }
-    let on = active_toggles().free_build;
-    if WAS_ON.swap(on, Ordering::Relaxed) == on && !full {
-        return;
+    let t = active_toggles();
+    for (k, on) in [t.free_build, t.free_craft].into_iter().enumerate() {
+        if let Some(list) = g.costs[k] {
+            if WAS_ON[k].swap(on, Ordering::Relaxed) != on || full {
+                cost_pass(g, k, list, on);
+            }
+        }
     }
+}
+
+fn cost_pass(g: &Game, k: usize, CostList { class, field }: CostList, on: bool) {
+    let what = COST_LISTS[k].2;
     let Ok(mut st) = g.state.lock() else { return };
     if !on {
-        if !st.requirements.is_empty() {
-            log::line(&format!("free build off: {} pieces restored", st.requirements.len()));
+        if !st.requirements[k].is_empty() {
+            log::line(&format!("free {what} off: {} restored", st.requirements[k].len()));
         }
-        for (obj, n) in st.requirements.drain() {
+        for (obj, n) in st.requirements[k].drain() {
             if g.r.is_object(obj) {
                 crate::mem::write(obj + field + 8, n);
             }
@@ -785,22 +832,25 @@ pub fn requirements_pass(full: bool) {
         }
     }
     let Ok(mut st) = g.state.lock() else { return };
-    let before = st.requirements.len();
+    let saved = &mut st.requirements[k];
+    let before = saved.len();
     for o in found {
         let Some(n) = MEM.read_i32(o + field + 8) else { continue };
-        if n > 0 && !st.requirements.contains_key(&o) {
-            if st.requirements.is_empty() {
-                // Evidence of the layout: element 0 is a ResourceRequirement {Amount i32 @0, ItemData @8}.
+        if n > 0 && !saved.contains_key(&o) {
+            if saved.is_empty() {
+                // Evidence of the layout: the first element's leading words, objects by name.
                 let data = MEM.read_u64(o + field).unwrap_or(0);
-                let item = MEM.read_u64(data + 8).filter(|&i| g.r.is_object(i));
-                let name = item.and_then(|i| g.r.object_name(i));
-                log::line(&format!("free build: first piece needs {n} entries, [0] = {:?} x {name:?}", MEM.read_i32(data)));
+                let words: Vec<String> = (0..3)
+                    .filter_map(|w| MEM.read_u64(data + w * 8))
+                    .map(|v| g.r.is_object(v).then(|| g.r.object_name(v)).flatten().unwrap_or(format!("{v:#x}")))
+                    .collect();
+                log::line(&format!("free {what}: first is {:?}, {n} entries, [0] = {words:?}", g.r.object_name(o)));
             }
-            st.requirements.insert(o, n);
+            saved.insert(o, n);
             crate::mem::write(o + field + 8, 0i32);
         }
     }
-    if st.requirements.len() != before {
-        log::line(&format!("free build: {} pieces cost nothing", st.requirements.len()));
+    if saved.len() != before {
+        log::line(&format!("free {what}: {} cost nothing", saved.len()));
     }
 }

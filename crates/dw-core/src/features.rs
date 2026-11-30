@@ -24,6 +24,10 @@ pub struct Toggles {
     pub zero_weight: bool,
     /// Building pieces the player has unlocked cost no materials. Off by default.
     pub free_build: bool,
+    /// Every blow the player lands deals 10x its damage. Off by default; one hit wins over it.
+    pub damage_x10: bool,
+    /// Recipes at the workbenches and stations cost no materials. Off by default.
+    pub free_craft: bool,
 }
 
 impl Default for Toggles {
@@ -38,6 +42,8 @@ impl Default for Toggles {
             one_hit: false,
             zero_weight: true,
             free_build: false,
+            damage_x10: false,
+            free_craft: false,
         }
     }
 }
@@ -54,6 +60,8 @@ impl Toggles {
         one_hit: false,
         zero_weight: false,
         free_build: false,
+        damage_x10: false,
+        free_craft: false,
     };
 }
 
@@ -63,6 +71,15 @@ pub const ONE_HIT_DAMAGE: f32 = 999_999.0;
 /// Longest wait, after a hit, for the game to credit the player before `one_hit`
 /// finishes the target (the credit is what makes it drop loot).
 pub const ONE_HIT_GRACE_SECONDS: f32 = 1.5;
+
+/// How many times its own damage a blow deals with `damage_x10` on.
+pub const DAMAGE_MULTIPLIER: f32 = 10.0;
+
+/// Damage to add after a blow so it totals [`DAMAGE_MULTIPLIER`] times what the
+/// game took from the target (`hp_before - hp_after`). Healing or no loss adds nothing.
+pub fn extra_damage(hp_before: f32, hp_after: f32) -> f32 {
+    (hp_before - hp_after).max(0.0) * (DAMAGE_MULTIPLIER - 1.0)
+}
 
 /// One switch of [`Toggles`], for building the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,12 +91,14 @@ pub enum Feature {
     InfiniteStamina,
     InfiniteSpecial,
     OneHit,
+    DamageX10,
     ZeroWeight,
     FreeBuild,
+    FreeCraft,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 9] = [
+    pub const ALL: [Feature; 11] = [
         Feature::FreeRunes,
         Feature::NoCooldown,
         Feature::FillSlots,
@@ -87,8 +106,10 @@ impl Feature {
         Feature::InfiniteStamina,
         Feature::InfiniteSpecial,
         Feature::OneHit,
+        Feature::DamageX10,
         Feature::ZeroWeight,
         Feature::FreeBuild,
+        Feature::FreeCraft,
     ];
 
     pub fn label(self, lang: Lang) -> &'static str {
@@ -107,10 +128,14 @@ impl Feature {
             (Feature::InfiniteSpecial, Lang::PtBr) => "Barra azul infinita",
             (Feature::OneHit, Lang::En) => "One hit (any weapon or spell)",
             (Feature::OneHit, Lang::PtBr) => "One Hit (qualquer arma ou magia)",
+            (Feature::DamageX10, Lang::En) => "Damage x10",
+            (Feature::DamageX10, Lang::PtBr) => "Dano x10",
             (Feature::ZeroWeight, Lang::En) => "Zero weight",
             (Feature::ZeroWeight, Lang::PtBr) => "Peso zero",
             (Feature::FreeBuild, Lang::En) => "Free build (no materials)",
             (Feature::FreeBuild, Lang::PtBr) => "Construção livre (sem materiais)",
+            (Feature::FreeCraft, Lang::En) => "Free crafting (no materials)",
+            (Feature::FreeCraft, Lang::PtBr) => "Craft livre (sem materiais)",
         }
     }
 
@@ -123,8 +148,10 @@ impl Feature {
             Feature::InfiniteStamina => t.infinite_stamina,
             Feature::InfiniteSpecial => t.infinite_special,
             Feature::OneHit => t.one_hit,
+            Feature::DamageX10 => t.damage_x10,
             Feature::ZeroWeight => t.zero_weight,
             Feature::FreeBuild => t.free_build,
+            Feature::FreeCraft => t.free_craft,
         }
     }
 
@@ -137,8 +164,10 @@ impl Feature {
             Feature::InfiniteStamina => t.infinite_stamina = on,
             Feature::InfiniteSpecial => t.infinite_special = on,
             Feature::OneHit => t.one_hit = on,
+            Feature::DamageX10 => t.damage_x10 = on,
             Feature::ZeroWeight => t.zero_weight = on,
             Feature::FreeBuild => t.free_build = on,
+            Feature::FreeCraft => t.free_craft = on,
         }
     }
 }
@@ -259,6 +288,13 @@ mod tests {
     }
 
     #[test]
+    fn extra_damage_makes_the_blow_ten_times_what_it_took() {
+        assert_eq!(extra_damage(825.0, 745.0), 720.0, "80 taken, 720 more = 800 in all");
+        assert_eq!(extra_damage(100.0, 100.0), 0.0, "blocked blow adds nothing");
+        assert_eq!(extra_damage(100.0, 120.0), 0.0, "healed target adds nothing");
+    }
+
+    #[test]
     fn settings_saved_before_a_new_feature_get_its_default() {
         let t: Toggles = serde_json::from_str(r#"{"free_runes": false}"#).unwrap();
         assert!(!t.free_runes, "saved choice kept");
@@ -269,6 +305,8 @@ mod tests {
     fn defaults_keep_infinite_health_off() {
         assert!(!Toggles::default().infinite_health);
         assert!(!Toggles::default().free_build);
+        assert!(!Toggles::default().damage_x10);
+        assert!(!Toggles::default().free_craft);
         let t: Toggles = serde_json::from_str("{}").unwrap();
         assert_eq!(t, Toggles::default(), "missing keys fall back to defaults");
     }
