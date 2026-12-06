@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Dragonwilds Trainer: um painel no jogo com onze funções para RuneScape: Dragonwilds" width="100%">
+  <img src="assets/banner.svg" alt="Dragonwilds Trainer: um painel no jogo com dezenas de funções para RuneScape: Dragonwilds" width="100%">
 </p>
 
 <p align="center">
@@ -41,9 +41,51 @@ as funções num painel pequeno. Sem launcher, sem instalador, nada rodando fora
 | Peso zero | ligada | Os itens carregados não pesam nada. |
 | Construção livre | desligada | As peças de construção que você já desbloqueou não gastam material. O que não foi desbloqueado continua bloqueado. Num mundo hospedado por outra pessoa, pode não valer. |
 | Craft livre | desligada | As receitas que você já desbloqueou, em qualquer bancada ou estação, não gastam material; a fornalha funde sem minério. O que não foi desbloqueado continua bloqueado. Num mundo hospedado por outra pessoa, pode não valer. |
+| Craft instantâneo | desligada | O craft e o processamento nas estações terminam quase na hora. *(em teste)* |
+| Craft rende 10x | desligada | Cada craft rende dez vezes mais. *(em teste)* |
+| Sem fome, sede ou cansaço | desligada | Sustento, hidratação e resistência sempre cheios. |
+| Sem desgaste de equipamento | desligada | Equipamento e ferramentas não se desgastam. |
+| Velocidade x2 | desligada | Andar e correr duas vezes mais rápido. |
+| Sem dano de queda | desligada | Pular de qualquer altura sem perder vida. *(em teste)* |
+| Voar | desligada | Espaço sobe, Ctrl desce. *(em teste)* |
+| Atravessar paredes | desligada | Só funciona junto com o voo. *(em teste)* |
+| Pulo alto | desligada | Pulos chegam a cerca do dobro da altura. *(em teste)* |
+| Teleporte grátis nas lodestones | desligada | Lodestones e tocas não cobram. *(em teste)* |
+| XP x5 | desligada | Todo ganho de XP conta cinco vezes. *(em teste)* |
+| Mais perks ativos | desligada | Aumenta quantos perks ficam ativos ao mesmo tempo. *(em teste)* |
+
+### Boosts
+
+Funções extras que aumentam um valor do próprio jogo enquanto estão ligadas e devolvem o original quando você desliga:
+sempre crítico, ataques mais rápidos, flechas voltam, imune a efeitos, furtividade, arqueiros inimigos sempre erram,
+mineração e lenhador rápidos, mais minério e madeira, coleta sempre crítica, achados raros na madeira, ferramentas
+de coleta x3, ímã de itens longo, coletar tudo de longe, radar de minério amplo, pesca perfeita, chef perfeito, craft
+com sorte, buffs longos, nunca sente frio, montaria rápida, controle total no ar, reparo de construção grátis, baús
+ligados de longe, estações sem acabar combustível (fica salvo no mundo) e plantação sem doença.
+
+As funções marcadas **em teste** no painel ainda não foram testadas a fundo no jogo, e os valores podem mudar.
+
+### O painel
+
+Aperte `Esc` e clique em **DW**. A barra lateral agrupa as funções por categoria, com a vista **Ligadas** e uma
+busca (`Ctrl+F`, acento opcional). Cada função pode ganhar um **atalho de teclado**, que funciona com o painel fechado
+enquanto o jogo está em foco. Os **perfis** guardam um conjunto de funções e ligam todas num clique.
 
 As escolhas ficam salvas em `dw-trainer/settings.json` e voltam na próxima vez que você jogar.
 O painel abre em português quando o Windows está em português, e dá para trocar o idioma nele.
+
+## Itens, desbloqueios e ações no mundo
+
+Em **Itens**, busque na lista (nomes no idioma do jogo), selecione um item e escolha quantos quer adicionar à mochila.
+
+As ações de um clique liberam todas as montarias, receitas, peças de construção, feitiços, santuários de vida e
+entradas do diário, levam todas as habilidades e a reputação com todos os vendedores ao máximo, ativam todas as tocas
+de kebbit, revelam o mapa, teleportam para o marcador do mapa, fazem a plantação crescer, entregam um kit de
+equipamento (tier 1 a 8) e ligam ou desligam o modo foto e a barra de vida dos inimigos. Os desbloqueios são
+permanentes: o trainer faz um backup do save em `dw-trainer\backups\` antes do primeiro de cada sessão, e só
+desbloqueia o que o jogo consegue carregar de volta do save.
+
+Problema conhecido: o **Tempo limpo** ainda não muda o clima.
 
 ## Instalação
 

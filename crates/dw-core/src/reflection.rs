@@ -372,6 +372,68 @@ impl<'m, M: Memory + ?Sized> Reflection<'m, M> {
         None
     }
 
+    /// Calibrates FArrayProperty::Inner with a parameter known to hold UObject pointers.
+    /// A readable field of another kind, or more than one match, proves nothing.
+    pub fn object_array_inner_offset(&self, ustruct: u64, name: &str) -> Option<u64> {
+        let field = self.array_field(ustruct, name)?;
+        let mut matches = self.property_payload_offsets()?.into_iter().filter(|&offset| {
+            self.inner_property(field, offset).is_some_and(|(_, p)| p.type_name == "ObjectProperty" && p.size == 8)
+        });
+        let offset = matches.next()?;
+        matches.next().is_none().then_some(offset)
+    }
+
+    /// Resolves the inner FProperty of a directly declared array with a calibrated offset.
+    pub fn array_inner(&self, ustruct: u64, name: &str, inner_offset: u64) -> Option<(u64, PropertyInfo)> {
+        self.inner_property(self.array_field(ustruct, name)?, inner_offset)
+    }
+
+    /// Identifies the ScriptStruct a StructProperty stores, for array diagnostics.
+    pub fn struct_property_type(&self, field: u64) -> Option<(String, i32)> {
+        let property = self.property_info(field)?;
+        if property.type_name != "StructProperty" || property.size <= 0 {
+            return None;
+        }
+        self.property_payload_offsets()?.into_iter().find_map(|offset| {
+            let object = self.mem.read_u64(field.checked_add(offset)?)?;
+            if !self.is_object(object) || self.object_name(self.class_of(object)?)?.as_str() != "ScriptStruct" {
+                return None;
+            }
+            let size = self.mem.read_i32(object.checked_add(self.layout.ustruct_size)?)?;
+            (size == property.size).then_some((self.object_name(object)?, size))
+        })
+    }
+
+    fn array_field(&self, ustruct: u64, name: &str) -> Option<u64> {
+        let mut field = self.mem.read_u64(ustruct.checked_add(self.layout.ustruct_child_properties)?)?;
+        for _ in 0..4096 {
+            if field == 0 {
+                break;
+            }
+            let property = self.property_info(field)?;
+            if property.name == name {
+                return (property.type_name == "ArrayProperty" && property.size == 16).then_some(field);
+            }
+            field = self.mem.read_u64(field.checked_add(self.layout.ffield_next)?)?;
+        }
+        None
+    }
+
+    fn inner_property(&self, field: u64, offset: u64) -> Option<(u64, PropertyInfo)> {
+        let inner = self.mem.read_u64(field.checked_add(offset)?)?;
+        if inner == 0 || inner == field || inner & 7 != 0 {
+            return None;
+        }
+        let property = self.property_info(inner)?;
+        (property.size > 0).then_some((inner, property))
+    }
+
+    fn property_payload_offsets(&self) -> Option<[u64; 3]> {
+        // Offset_Internal is followed by RepNotifyFunc (FName) and four property links.
+        let base = self.layout.fproperty_offset.checked_add(4 + 8 + 4 * 8)?;
+        Some([base, base.checked_add(8)?, base.checked_add(16)?])
+    }
+
     /// Functions declared directly on `class` (Children chain, objects whose class is "Function").
     /// `native_base` is subtracted from native addresses (pass 0 for absolute).
     pub fn functions(&self, class: u64, native_base: u64) -> Vec<FunctionInfo> {

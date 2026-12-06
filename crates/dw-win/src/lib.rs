@@ -3,9 +3,11 @@
 
 #![cfg(windows)]
 
+mod backup;
 mod bootstrap;
 mod engine;
 mod game;
+mod hotkeys;
 mod log;
 mod mem;
 mod proxy;

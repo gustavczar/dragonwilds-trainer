@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Dragonwilds Trainer: an in-game panel with eleven switches for RuneScape: Dragonwilds" width="100%">
+  <img src="assets/banner.svg" alt="Dragonwilds Trainer: an in-game panel with dozens of switches for RuneScape: Dragonwilds" width="100%">
 </p>
 
 <p align="center">
@@ -41,10 +41,51 @@ from a small panel. No launcher, no installer, nothing running outside the game.
 | Zero weight | on | Carried items weigh nothing. |
 | Free build | off | Building pieces you have already unlocked cost no materials. Locked pieces stay locked. In a world someone else hosts it may not apply. |
 | Free crafting | off | Recipes you have already unlocked, at every workbench and station, cost no materials; furnaces smelt without ore. Locked recipes stay locked. In a world someone else hosts it may not apply. |
+| Instant crafting | off | Crafting and station processing finish almost at once. *(testing)* |
+| Crafting yield x10 | off | Each craft yields ten times as much. *(testing)* |
+| No hunger, thirst or tiredness | off | Sustenance, hydration and endurance stay full. |
+| No durability loss | off | Equipment and tools do not wear out. |
+| Move speed x2 | off | Walk and run twice as fast. |
+| No fall damage | off | Jump from any height without losing health. *(testing)* |
+| Fly | off | Space rises, Ctrl descends. *(testing)* |
+| Walk through walls | off | Only works together with fly. *(testing)* |
+| High jump | off | Jumps reach about twice as high. *(testing)* |
+| Free lodestone teleports | off | Lodestones and burrows cost nothing. *(testing)* |
+| XP x5 | off | Every XP gain counts five times. *(testing)* |
+| More active perks | off | Raises how many perks can be active at once. *(testing)* |
+
+### Boosts
+
+Extra switches that raise one of the game's own values while they are on, and put it back when you turn them off:
+always critical, faster attacks, arrows come back, status immunity, stealth, enemy archers always miss,
+fast mining and logging, extra ore and logs, gathering always critical, rare wood finds, harvest tools x3,
+long item magnet, collect all from afar, wide ore radar, perfect fishing, master chef, lucky crafting,
+long buffs, never cold, fast mount, full air control, free building repairs, wide linked storage,
+stations never run out of fuel (stays in the world save) and no crop disease.
+
+Switches marked **testing** in the panel have not been fully tested in game yet, and their values may change.
+
+### The panel
+
+Press `Esc` and click **DW**. The sidebar groups every switch by category, with an **On now** view and a
+search box (`Ctrl+F`, accents optional). Each switch can get its own **hotkey**, which works with the panel
+closed while the game has focus. **Profiles** save a set of switches and turn them all on in one click.
 
 Your choices are saved in `dw-trainer/settings.json` and come back the next time you play.
 The panel speaks English or Portuguese: it follows your Windows display language,
 and you can switch it in the panel.
+
+## Items, unlocks and world actions
+
+In **Items**, search the list (names in the game's language), select an item, and choose how many to add to your backpack.
+
+The one-click actions can unlock all mounts, recipes, building pieces, spells, health shrines and journal entries,
+raise every skill to max level or every vendor reputation to max, activate every kebbit burrow, reveal the map,
+teleport to the map waypoint, grow every crop, hand out a gear kit (tier 1 to 8), and toggle photo mode or enemy
+health bars. Unlocks are permanent: the trainer backs up your save to `dw-trainer\backups\` before the first one
+in each session, and it only unlocks what the game can load back from the save.
+
+Known issue: **Clear weather** does not change the weather yet.
 
 ## Install
 

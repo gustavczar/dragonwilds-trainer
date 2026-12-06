@@ -564,6 +564,57 @@ fn functions_resolve_native_offsets_params_and_inheritance() {
 }
 
 #[test]
+fn array_inner_offset_uses_the_named_control_and_rejects_ambiguity() {
+    let Image { mut mem, layout, .. } = synthetic_image();
+    let mut cursor = 0x400;
+    let array_name = add_latin(&mut mem, &mut cursor, "ArrayProperty");
+    let object_name = add_latin(&mut mem, &mut cursor, "ObjectProperty");
+    let struct_name = add_latin(&mut mem, &mut cursor, "StructProperty");
+    let recipes_name = add_latin(&mut mem, &mut cursor, "RecipeDatas");
+    let buildings_name = add_latin(&mut mem, &mut cursor, "BuildingDataRefs");
+    mem.u32(NAMES + layout.names_current_cursor, cursor);
+
+    let (array_class, object_class, struct_class) = (0x42_000, 0x42_100, 0x42_200);
+    for (class, name) in [(array_class, array_name), (object_class, object_name), (struct_class, struct_name)] {
+        mem.region(class, 0x80);
+        write_fname(&mut mem, class, name, 0);
+    }
+    let (recipes, buildings, recipe_inner, building_inner) = (0x43_000, 0x43_100, 0x43_200, 0x43_300);
+    for (field, class, name, size) in [
+        (recipes, array_class, recipes_name, 16),
+        (buildings, array_class, buildings_name, 16),
+        (recipe_inner, object_class, recipes_name, 8),
+        (building_inner, struct_class, buildings_name, 0x20),
+    ] {
+        mem.region(field, 0x90);
+        mem.u64(field + layout.ffield_class, class);
+        write_fname(&mut mem, field + layout.ffield_name, name, 0);
+        mem.i32(field + layout.fproperty_element_size, size);
+    }
+    mem.u64(SET_IMMORTAL + layout.ustruct_child_properties, recipes);
+    mem.u64(ACTIVATE + layout.ustruct_child_properties, buildings);
+    mem.u64(recipes + 0x70, building_inner); // Readable, but the control is an object array.
+    mem.u64(recipes + 0x78, recipe_inner);
+    mem.u64(buildings + 0x78, building_inner);
+    mem.u64(building_inner + 0x70, STAT_DATA);
+
+    let reflection = Reflection::new(&mem, layout, OBJECTS, NAMES);
+    let offset = reflection.object_array_inner_offset(SET_IMMORTAL, "RecipeDatas").unwrap();
+    assert_eq!(offset, 0x78);
+    let (inner, info) = reflection.array_inner(ACTIVATE, "BuildingDataRefs", offset).unwrap();
+    assert_eq!(inner, building_inner);
+    assert_eq!(info.type_name, "StructProperty");
+    assert_eq!(reflection.struct_property_type(inner), Some(("StatData".into(), 0x20)));
+    assert_eq!(reflection.object_array_inner_offset(ACTIVATE, "BuildingDataRefs"), None);
+    assert_eq!(reflection.array_inner(ACTIVATE, "Missing", offset), None);
+    assert_eq!(reflection.array_inner(u64::MAX, "Missing", offset), None);
+
+    mem.u64(recipes + 0x70, recipe_inner);
+    let reflection = Reflection::new(&mem, layout, OBJECTS, NAMES);
+    assert_eq!(reflection.object_array_inner_offset(SET_IMMORTAL, "RecipeDatas"), None);
+}
+
+#[test]
 fn instances_and_dump_match_the_stable_json_schema() {
     let image = synthetic_image();
     let reflection = image.reflection();

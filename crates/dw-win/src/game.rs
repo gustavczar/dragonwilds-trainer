@@ -11,14 +11,28 @@
 use crate::{engine, log, mem::InProcess, settings};
 use dw_core::features::{self, SlotState};
 use dw_core::{FunctionInfo, MemoryExt, Reflection, Toggles};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+// World, progress and developer features, one file each under `game/`. As children
+// of this module they use `Game`, `Player`, `ActionCall` and the helpers here as is.
+mod boosts_attr;
+mod boosts_field;
+mod dev;
+mod progress;
+mod world;
+
 static MEM: InProcess = InProcess;
 static GAME: OnceLock<Game> = OnceLock::new();
 static PAUSED: AtomicBool = AtomicBool::new(false);
+static ACTIONS: Mutex<VecDeque<dw_core::Action>> = Mutex::new(VecDeque::new());
+static LAST_OUTCOME: Mutex<Option<dw_core::Outcome>> = Mutex::new(None);
+static ITEMS: Mutex<Vec<dw_core::ItemEntry>> = Mutex::new(Vec::new());
+/// In-game item names by ItemData, read on the game thread (`name_pass`); "" = none readable.
+static ITEM_NAMES: Mutex<Option<HashMap<u64, String>>> = Mutex::new(None);
+const ITEM_DURABILITY: f32 = 1.0;
 /// Shown in the panel: the player's components were found.
 pub static PLAYER_FOUND: AtomicBool = AtomicBool::new(false);
 /// Players in the current world (GameState.PlayerArray), from the background pass.
@@ -58,6 +72,8 @@ struct Offsets {
     cast_times: u64,
     carry_weight: u64,
     base_value: u64,
+    /// (attribute list, value list) pairs in DominionAttributesComponent: own, then shared.
+    attr_lists: [(u64, u64); 2],
     damage_amount: u64,
     damage_instigator: u64,
     /// TArray<TypeDamage> inside the damage event (event + TypeDamagesArray + TypeDamages).
@@ -81,6 +97,11 @@ struct Game {
     off: Offsets,
     item_class: u64,
     item_data_class: u64,
+    recipe_class: Option<u64>,
+    recipe_fields: [Option<u64>; RECIPE_FIELDS.len()],
+    building_class: Option<u64>,
+    skill_fields: Result<SkillFields, String>,
+    persist: Result<Persist, String>,
     /// Material lists the free build and free craft switches empty, in [`COST_LISTS`] order.
     costs: [Option<CostList>; 2],
     set_immortal: Option<FunctionInfo>,
@@ -91,6 +112,8 @@ struct Game {
     decrease_health: Option<FunctionInfo>,
     is_dead: Option<FunctionInfo>,
     get_health: Option<FunctionInfo>,
+    /// ItemData.GetName, KismetTextLibrary.Conv_TextToString and that library's default object.
+    item_name: Option<(FunctionInfo, FunctionInfo, u64)>,
     damage_events: Vec<DamageWatch>,
     credit: Option<Credit>,
     state: Mutex<State>,
@@ -103,9 +126,78 @@ struct CostList {
     field: u64,
 }
 
+struct SkillFields {
+    list: u64,
+    stride: u64,
+    xp: u64,
+    data: u64,
+    max_level: u64,
+    subsystem_class: u64,
+}
+
+impl SkillFields {
+    fn find(r: &Reflection<'_, InProcess>) -> Result<Self, String> {
+        let class = |name| r.find_type(name).ok_or_else(|| format!("type {name} not found"));
+        let field = |ty, name, kind, size| {
+            r.find_property(ty, name)
+                .filter(|p| p.type_name == kind && p.size == size)
+                .and_then(|p| u64::try_from(p.offset).ok())
+                .ok_or_else(|| format!("skill field {name} not found with type {kind}"))
+        };
+        let skill = class("Skill")?;
+        let stride = MEM.read_i32(skill + r.layout.ustruct_size)
+            .and_then(|n| u64::try_from(n).ok())
+            .filter(|&n| (8..=256).contains(&n) && n.is_multiple_of(8))
+            .ok_or("invalid Skill size")?;
+        let xp = field(skill, "CurrentXP", "IntProperty", 4)?;
+        let data = field(skill, "SkillData", "ObjectProperty", 8)?;
+        if xp + 4 > stride || data + 8 > stride || !data.is_multiple_of(8) {
+            return Err("Skill fields do not fit the reflected array element".into());
+        }
+        Ok(Self {
+            list: field(class("SkillComponent")?, "Skills", "ArrayProperty", 16)?,
+            stride,
+            xp,
+            data,
+            max_level: field(class("SkillData")?, "MaxLevel", "IntProperty", 4)?,
+            subsystem_class: class("SkillSubsystem")?,
+        })
+    }
+}
+
+/// What the save loader accepts: each `DominionDataSubsystem` (recipes, building
+/// pieces...) maps `PersistenceID` to its asset. A world refuses a character whose
+/// save names an id missing from these maps ("Unknown id in RecipesUnlocked"), and
+/// the game also holds assets that are not in them (cut or soft-deleted content).
+struct Persist {
+    subsystem_class: u64,
+    map: u64,
+    id: u64,
+}
+
+impl Persist {
+    fn find(r: &Reflection<'_, InProcess>) -> Result<Self, String> {
+        let class = |name| r.find_type(name).ok_or_else(|| format!("type {name} not found"));
+        let field = |ty, name, kind, size| {
+            r.find_property(ty, name)
+                .filter(|p| p.type_name == kind && p.size == size)
+                .and_then(|p| u64::try_from(p.offset).ok())
+                .ok_or_else(|| format!("persistence field {name} not found with type {kind}"))
+        };
+        let subsystem_class = class("DominionDataSubsystem")?;
+        Ok(Self {
+            subsystem_class,
+            map: field(subsystem_class, "PersistenceIDToDataMap", "MapProperty", 0x50)?,
+            id: field(class("DominionDataAsset")?, "PersistenceID", "StrProperty", 16)?,
+        })
+    }
+}
+
 /// (class, material list, what the log calls one asset): building pieces, then recipes.
 /// `RecipeData` covers every workbench and station, rune recipes included.
 const COST_LISTS: [(&str, &str, &str); 2] = [("BuildingPieceData", "Requirements", "pieces"), ("RecipeData", "ItemsConsumed", "recipes")];
+const RECIPE_FIELDS: [&str; 5] = ["MinProcessingTime", "MaxProcessingTime", "CraftTime", "MaxCraftTime", "CraftQuantityMultiplier"];
+const CRAFT_SWITCHES: [&str; 2] = ["instant craft", "craft x10"];
 
 /// Where an AI keeps who hurt it. The game's loot code
 /// (`LootDropComponent::GetAllPlayersDeservingRewards(true)`) rewards only the
@@ -126,6 +218,9 @@ struct Player {
     encumbrance: Option<u64>,
     attributes: Option<u64>,
     backpack: Option<u64>,
+    progress: Option<u64>,
+    skills: Option<u64>,
+    mount: Option<u64>,
     /// FloatAttribute objects of the pawn, by class name.
     attrs: HashMap<String, u64>,
 }
@@ -145,6 +240,8 @@ struct State {
     requirements: [HashMap<u64, i32>; 2],
     /// Original weight of every ItemData we zeroed.
     weights: HashMap<u64, f32>,
+    /// Original floats by (asset, field), one map per craft switch.
+    recipe_originals: [HashMap<(u64, u64), f32>; CRAFT_SWITCHES.len()],
     /// One-time log lines already written for the current player.
     noted: HashSet<String>,
 }
@@ -182,6 +279,10 @@ pub fn init(objects: u64, names: u64) -> Result<(), String> {
         cast_times: prop("PlayerUtilityMagicComponent", "LastCastTimeBySpellData")?,
         carry_weight: prop("PlayerEncumbranceComponent", "CurrentCarryWeight")?,
         base_value: prop("FloatAttribute", "BaseValue")?,
+        attr_lists: [
+            (prop("DominionAttributesComponent", "FloatAttributes")?, prop("DominionAttributesComponent", "AttributeValues")?),
+            (prop("DominionAttributesComponent", "SharedFloatAttributes")?, prop("DominionAttributesComponent", "SharedAttributeValues")?),
+        ],
         damage_amount: prop("DominionDamageEvent", "Amount")?,
         damage_instigator: prop("DominionDamageEvent", "Instigator")?,
         type_damages: prop("DominionDamageEvent", "TypeDamagesArray")? + prop("TypeDamageArray", "TypeDamages")?,
@@ -220,10 +321,27 @@ pub fn init(objects: u64, names: u64) -> Result<(), String> {
     if credit.is_none() {
         log::line("AI damage instigators not found; one hit finishes after the full wait");
     }
+    let recipe_class = r.find_type("RecipeData");
+    let recipe_fields = RECIPE_FIELDS.map(|name| {
+        recipe_class
+            .and_then(|class| r.find_property(class, name))
+            .filter(|p| p.type_name == "FloatProperty" && p.size == 4)
+            .and_then(|p| u64::try_from(p.offset).ok())
+    });
+    for (name, field) in RECIPE_FIELDS.iter().zip(recipe_fields) {
+        if field.is_none() {
+            log::line(&format!("RecipeData.{name}: float field not found"));
+        }
+    }
     let game = Game {
         credit,
         item_class: r.find_type("Item").ok_or("class Item not found")?,
         item_data_class: r.find_type("ItemData").ok_or("class ItemData not found")?,
+        recipe_class,
+        recipe_fields,
+        building_class: r.find_type("BuildingPieceData"),
+        skill_fields: SkillFields::find(&r),
+        persist: Persist::find(&r),
         costs: COST_LISTS.map(|(class, field, _)| {
             Some(CostList { class: r.find_type(class)?, field: prop(class, field).ok()? })
         }),
@@ -235,6 +353,13 @@ pub fn init(objects: u64, names: u64) -> Result<(), String> {
         decrease_health: func("HealthComponent", "DecreaseHealth"),
         is_dead: func("HealthComponent", "IsDead"),
         get_health: func("HealthComponent", "GetAuthoritativeHealth"),
+        // Static functions run through ProcessEvent on their class's default object.
+        item_name: (|| {
+            let library = (0..r.object_count()?)
+                .filter_map(|i| r.object_at(i))
+                .find(|&o| r.object_name(o).as_deref() == Some("Default__KismetTextLibrary"))?;
+            Some((func("ItemData", "GetName")?, func("KismetTextLibrary", "Conv_TextToString")?, library))
+        })(),
         damage_events,
         r,
         engine,
@@ -251,6 +376,12 @@ pub fn init(objects: u64, names: u64) -> Result<(), String> {
         if f.is_none() {
             log::line(&format!("function {name} not found; its feature stays off"));
         }
+    }
+    if let Err(e) = &game.persist {
+        log::line(&format!("{e}; unlocking recipes and buildings stays off"));
+    }
+    if game.item_name.is_none() {
+        log::line("ItemData.GetName or KismetTextLibrary not found; the items tab shows asset names");
     }
     for ((class, field, _), c) in COST_LISTS.iter().zip(&game.costs) {
         if c.is_none() {
@@ -310,10 +441,13 @@ impl Game {
                     || slot(&mut p.magic, o, "PlayerUtilityMagicComponent")
                     || slot(&mut p.encumbrance, o, "PlayerEncumbranceComponent")
                     || slot(&mut p.attributes, o, "DominionAttributesComponent")
+                    || slot(&mut p.mount, o, "DominionMountComponent")
                     || (self.r.is_a(o, "FloatAttribute")
                         && self.r.class_of(o).and_then(|c| self.r.object_name(c)).map(|n| p.attrs.insert(n, o)).is_some());
             } else if outer == pc {
-                slot(&mut p.backpack, o, BACKPACK_CLASS);
+                let _ = slot(&mut p.backpack, o, BACKPACK_CLASS)
+                    || slot(&mut p.progress, o, "ProgressComponent")
+                    || slot(&mut p.skills, o, "SkillComponent");
             }
         }
         p
@@ -333,6 +467,16 @@ impl Game {
             }
         }
         false
+    }
+
+    fn instance_name(&self, obj: u64) -> Option<String> {
+        self.r.object_name(obj).filter(|name| !name.starts_with("Default__"))
+    }
+
+    fn live_instances(&self, class: u64) -> impl Iterator<Item = u64> + '_ {
+        (0..self.r.object_count().unwrap_or(0))
+            .filter_map(|i| self.r.object_at(i))
+            .filter(move |&o| self.is_instance(o, class) && self.r.is_object(o) && self.instance_name(o).is_some())
     }
 
     /// First component of `actor` that is a `class`, from the actor's component arrays.
@@ -368,6 +512,32 @@ impl Game {
 
     fn set_base(&self, attr: u64, v: f32) -> bool {
         crate::mem::write(attr + self.off.base_value, v)
+    }
+
+    /// Address of the float the game reads for `attr`. `FloatAttribute::GetValue` (native
+    /// 0x62fd640 -> 0x63759e0 in build 26658295) returns `AttributeValues[i]`, `i` being the
+    /// attribute's index in `FloatAttributes` (else the shared pair). Writing `BaseValue`
+    /// leaves this cache stale until the game recalculates, and `OnAttributeChanged` only
+    /// broadcasts the cached number.
+    fn value_slot(&self, p: &Player, attr: u64) -> Option<u64> {
+        let comp = p.attributes.filter(|&c| self.r.is_object(c))?;
+        self.off.attr_lists.iter().find_map(|&(keys, values)| {
+            let (data, num) = (MEM.read_u64(comp + keys)?, MEM.read_i32(comp + keys + 8)?);
+            let i = (0..num.clamp(0, 1024) as u64).find(|&i| MEM.read_u64(data + i * 8) == Some(attr))?;
+            let len = MEM.read_i32(comp + values + 8)?;
+            if i >= len.max(0) as u64 {
+                return None;
+            }
+            MEM.read_u64(comp + values).filter(|&d| d != 0).map(|d| d + i * 4)
+        })
+    }
+
+    fn cached(&self, p: &Player, attr: u64) -> Option<f32> {
+        MEM.read_f32(self.value_slot(p, attr)?)
+    }
+
+    fn set_cached(&self, p: &Player, attr: u64, v: f32) -> bool {
+        self.value_slot(p, attr).is_some_and(|slot| crate::mem::write(slot, v))
     }
 
     /// Effective value of `attr` as the game computes it (base + modifiers).
@@ -421,12 +591,15 @@ pub fn tick() {
         return;
     }
     let t = active_toggles();
-    let Ok(mut st) = g.state.lock() else { return };
-    let Some(p) = st.player.clone() else { return };
+    name_pass(g);
     // The pass may be up to 2 s old: drop it if the player changed meanwhile.
-    if g.controller_and_pawn() != Some((p.pc, p.pawn)) {
+    let Ok(mut st) = g.state.lock() else { return run_next_action(g, None) };
+    let ready = st.player.as_ref().filter(|p| g.controller_and_pawn() == Some((p.pc, p.pawn)));
+    let Some(p) = ready.cloned() else {
+        drop(st);
+        run_next_action(g, None);
         return;
-    }
+    };
     let live = |o: Option<u64>| o.filter(|&o| g.r.is_object(o));
 
     if !st.noted.contains("values") {
@@ -455,6 +628,32 @@ pub fn tick() {
     }
     if let (true, Some(bag)) = (t.fill_slots || t.free_runes, live(p.backpack)) {
         refill(g, &t, bag);
+    }
+    drop(st);
+    world::pass(g, &p, &t);
+    progress::pass(g, &p, &t);
+    boosts_attr::pass(g, &p, &t);
+    boosts_field::pass(g, &p, &t);
+    run_next_action(g, Some(&p));
+}
+
+/// Game thread: reads the in-game name of a few catalog items per tick, so the
+/// panel can show "Bronze bar" instead of `ITEM_Resources_BronzeBar`.
+fn name_pass(g: &Game) {
+    const PER_TICK: usize = 64;
+    let Some((get_name, to_string, library)) = &g.item_name else { return };
+    let Ok(mut names) = ITEM_NAMES.lock() else { return };
+    let names = names.get_or_insert_with(HashMap::new);
+    let pending: Vec<u64> = match ITEMS.lock() {
+        Ok(items) => items.iter().map(|e| e.data).filter(|d| !names.contains_key(d)).take(PER_TICK).collect(),
+        Err(_) => return,
+    };
+    for data in pending {
+        let name = g.display_name(data, get_name, to_string, *library).unwrap_or_default();
+        if names.is_empty() {
+            log::line(&format!("item names: {:?} is {name:?}", g.r.object_name(data)));
+        }
+        names.insert(data, name);
     }
 }
 
@@ -721,14 +920,17 @@ pub fn player_pass() {
     }
     let p = g.find_player(pc, pawn);
     log::line(&format!(
-        "player: pawn={} health={} magic={} encumbrance={} attributes={} ({} attrs) backpack={}",
+        "player: pawn={} health={} magic={} encumbrance={} attributes={} ({} attrs) backpack={} progress={} skills={} mount={}",
         g.label(Some(pawn)),
         g.label(p.health),
         g.label(p.magic),
         g.label(p.encumbrance),
         g.label(p.attributes),
         p.attrs.len(),
-        g.label(p.backpack)
+        g.label(p.backpack),
+        g.label(p.progress),
+        g.label(p.skills),
+        g.label(p.mount),
     ));
     if let Some(bag) = p.backpack {
         log_slots(g, bag, 24..=48);
@@ -744,9 +946,7 @@ pub fn player_pass() {
     }
 }
 
-/// Background thread, every 20 s: zeroes the weight of every ItemData while the
-/// feature is on (so tooltips and new pickups weigh 0), restores the originals
-/// when it is switched off.
+/// Background thread, every 20 s: refreshes the catalog and applies or restores item weights.
 pub fn weights_pass() {
     let Some(g) = GAME.get() else { return };
     if PAUSED.load(Ordering::Relaxed) {
@@ -760,17 +960,29 @@ pub fn weights_pass() {
                 crate::mem::write(obj + g.off.weight, w);
             }
         }
-        return;
     }
     drop(st);
     // Walk without holding the lock: this pass takes a while.
+    let mut catalog = Vec::new();
     let mut found = Vec::new();
     for i in 0..g.r.object_count().unwrap_or(0) {
         if let Some(o) = g.r.object_at(i) {
             if g.is_instance(o, g.item_data_class) {
-                found.push(o);
+                if on {
+                    found.push(o);
+                }
+                if let (Some(name), Some(max_stack)) = (g.instance_name(o), MEM.read_i32(o + g.off.max_stack)) {
+                    catalog.push(dw_core::ItemEntry { data: o, name, max_stack, label: None });
+                }
             }
         }
+    }
+    catalog.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.data.cmp(&b.data)));
+    if let Ok(mut items) = ITEMS.lock() {
+        *items = catalog;
+    }
+    if !on {
+        return;
     }
     let Ok(mut st) = g.state.lock() else { return };
     let before = st.weights.len();
@@ -794,11 +1006,17 @@ pub fn weights_pass() {
 /// switch changed, so a flip applies fast.
 pub fn requirements_pass(full: bool) {
     static WAS_ON: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+    static CRAFT_WAS_ON: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
     let Some(g) = GAME.get() else { return };
     if PAUSED.load(Ordering::Relaxed) {
         return;
     }
     let t = active_toggles();
+    // Recipe edits wait for the player: a world loaded with free recipes froze on
+    // the loading screen while its stations resumed their saved work. Back at the
+    // menu they are restored, so the next world loads with the real recipes.
+    let in_world = PLAYER_FOUND.load(Ordering::Relaxed);
+    let t = Toggles { free_craft: t.free_craft && in_world, instant_craft: t.instant_craft && in_world, craft_x10: t.craft_x10 && in_world, ..t };
     for (k, on) in [t.free_build, t.free_craft].into_iter().enumerate() {
         if let Some(list) = g.costs[k] {
             if WAS_ON[k].swap(on, Ordering::Relaxed) != on || full {
@@ -806,6 +1024,12 @@ pub fn requirements_pass(full: bool) {
             }
         }
     }
+    let switches = [t.instant_craft, t.craft_x10];
+    let passes = std::array::from_fn(|k| {
+        let on = switches[k];
+        (CRAFT_WAS_ON[k].swap(on, Ordering::Relaxed) != on || full).then_some(on)
+    });
+    recipe_pass(g, passes);
 }
 
 fn cost_pass(g: &Game, k: usize, CostList { class, field }: CostList, on: bool) {
@@ -852,5 +1076,447 @@ fn cost_pass(g: &Game, k: usize, CostList { class, field }: CostList, on: bool) 
     }
     if saved.len() != before {
         log::line(&format!("free {what}: {} cost nothing", saved.len()));
+    }
+}
+
+/// Applies both craft switches with one asset walk when both need a refresh.
+fn recipe_pass(g: &Game, passes: [Option<bool>; CRAFT_SWITCHES.len()]) {
+    let Some(class) = g.recipe_class else { return };
+    if passes == [None; CRAFT_SWITCHES.len()] {
+        return;
+    }
+    let mut assets = Vec::new();
+    if passes.contains(&Some(true)) {
+        assets.extend(g.live_instances(class));
+    }
+    let Ok(mut st) = g.state.lock() else { return };
+    for (k, pass) in passes.into_iter().enumerate() {
+        let Some(on) = pass else { continue };
+        let label = CRAFT_SWITCHES[k];
+        let saved = &mut st.recipe_originals[k];
+        let before = saved.len();
+        if !on {
+            let mut restored = 0;
+            saved.retain(|&(obj, field), original| {
+                if !g.r.is_object(obj) || !g.is_instance(obj, class) {
+                    return false;
+                }
+                let wrote = crate::mem::write(obj + field, *original);
+                restored += usize::from(wrote);
+                !wrote
+            });
+            if before != 0 {
+                log::line(&format!("{label} off: {restored} fields restored, {} pending", saved.len()));
+            }
+            continue;
+        }
+        let fields = if k == 0 { &g.recipe_fields[..4] } else { &g.recipe_fields[4..] };
+        for &obj in &assets {
+            if !g.r.is_object(obj) {
+                continue;
+            }
+            for &field in fields.iter().flatten() {
+                let key = (obj, field);
+                let Some(current) = MEM.read_f32(obj + field) else { continue };
+                let original = saved.get(&key).copied().unwrap_or(current);
+                let target = if k == 0 {
+                    if current <= features::INSTANT_CRAFT_SECONDS || current.is_nan() {
+                        continue;
+                    }
+                    features::INSTANT_CRAFT_SECONDS
+                } else if original <= 0.0 {
+                    features::CRAFT_YIELD_MULTIPLIER
+                } else {
+                    original * features::CRAFT_YIELD_MULTIPLIER
+                };
+                if !target.is_finite() || current == target || !crate::mem::write(obj + field, target) {
+                    continue;
+                }
+                if saved.insert(key, original).is_none() && k == 1 && saved.len() <= 5 {
+                    log::line(&format!("{label}: {:?} CraftQuantityMultiplier {original} -> {target}", g.r.object_name(obj)));
+                }
+            }
+        }
+        if saved.len() != before {
+            log::line(&format!("{label}: {} fields changed", saved.len()));
+        }
+    }
+}
+
+// ---- Contract with the panel (v0.4.0). ----
+
+/// Queues a one-shot action; the game thread runs it on a later tick. The panel
+/// backs the save up before queueing a permanent one.
+pub fn request(action: dw_core::Action) {
+    const CAPACITY: usize = 16;
+    if let Ok(mut pending) = ACTIONS.lock() {
+        if pending.len() < CAPACITY {
+            pending.push_back(action);
+            return;
+        }
+    }
+    log::line(&format!("action {action:?}: ok=false changed=0 (queue unavailable or full)"));
+}
+
+/// Every item type in the game, sorted by the name shown; empty until the game has loaded.
+pub fn items() -> Vec<dw_core::ItemEntry> {
+    let mut items = ITEMS.lock().map(|items| items.clone()).unwrap_or_default();
+    if let Ok(Some(names)) = ITEM_NAMES.lock().as_deref() {
+        for e in &mut items {
+            e.label = names.get(&e.data).filter(|n| !n.is_empty()).cloned();
+        }
+    }
+    items.sort_by_cached_key(|e| (e.label.as_deref().unwrap_or(&e.name).to_lowercase(), e.data));
+    items
+}
+
+/// The most recent finished action, if any (the panel shows it under the buttons).
+pub fn last_outcome() -> Option<dw_core::Outcome> {
+    LAST_OUTCOME.lock().ok().and_then(|outcome| *outcome)
+}
+
+struct ActionReport {
+    ok: bool,
+    changed: i32,
+    detail: String,
+}
+
+fn run_next_action(g: &Game, player: Option<&Player>) {
+    let Some(action) = ACTIONS.lock().ok().and_then(|mut pending| pending.pop_front()) else { return };
+    let result = player.ok_or_else(|| "local player unavailable".to_string()).and_then(|p| g.run_action(p, action));
+    let ActionReport { ok, changed, detail } = result.unwrap_or_else(|detail| ActionReport { ok: false, changed: 0, detail });
+    let durability = if matches!(action, dw_core::Action::AddItem { .. }) {
+        format!(" durability={ITEM_DURABILITY:.1}")
+    } else {
+        String::new()
+    };
+    log::line(&format!("action {action:?}: ok={ok} changed={changed}{durability} ({detail})"));
+    if let Ok(mut outcome) = LAST_OUTCOME.lock() {
+        *outcome = Some(dw_core::Outcome { action, ok, changed });
+    }
+}
+
+/// Zeroes the parameter block and checks its reflected fields before calling native code.
+struct ActionCall<'a> {
+    function: &'a FunctionInfo,
+    buf: Vec<u8>,
+}
+
+impl<'a> ActionCall<'a> {
+    fn new(function: &'a FunctionInfo) -> Result<Self, String> {
+        if function.params.iter().any(|p| p.offset < 0 || p.size <= 0 || p.offset > 0x10000 - p.size) {
+            return Err(format!("invalid parameter layout for {}", function.name));
+        }
+        Ok(Self { function, buf: vec![0; engine::params_size(function)] })
+    }
+
+    fn param(&self, name: &str, kind: &str, size: Option<usize>) -> Result<std::ops::Range<usize>, String> {
+        self.function.params.iter().find(|p| p.name == name && p.type_name == kind && size.is_none_or(|n| n == p.size as usize))
+            .map(|p| p.offset as usize..(p.offset + p.size) as usize)
+            .ok_or_else(|| format!("{}.{} has no matching {kind} parameter", self.function.name, name))
+    }
+
+    fn set(&mut self, name: &str, kind: &str, bytes: &[u8]) -> Result<(), String> {
+        let range = self.param(name, kind, Some(bytes.len()))?;
+        self.buf[range].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn call(&mut self, object: u64) {
+        engine::call(object, self.function, &mut self.buf);
+    }
+
+    fn returned<const N: usize>(&mut self, object: u64, kind: &str) -> Result<[u8; N], String> {
+        let range = self.param("ReturnValue", kind, Some(N))?;
+        self.buf[range.clone()].fill(0);
+        self.call(object);
+        self.buf[range].try_into().map_err(|_| format!("invalid return value from {}", self.function.name))
+    }
+
+    fn returned_bool(&mut self, object: u64) -> Result<bool, String> {
+        let [result] = self.returned(object, "BoolProperty")?;
+        Ok(result != 0)
+    }
+
+    fn returned_i32(&mut self, object: u64) -> Result<i32, String> {
+        Ok(i32::from_le_bytes(self.returned(object, "IntProperty")?))
+    }
+}
+
+/// Only the TArray header goes into ProcessEvent; the caller owns its storage.
+fn array_param(data: u64, len: i32) -> [u8; 16] {
+    let mut header = [0; 16];
+    header[..8].copy_from_slice(&data.to_le_bytes());
+    header[8..12].copy_from_slice(&len.to_le_bytes());
+    header[12..].copy_from_slice(&len.to_le_bytes());
+    header
+}
+
+struct SkillChange {
+    data: u64,
+    name: String,
+    before: i32,
+    max: i32,
+    write: Option<(u64, i32)>,
+}
+
+impl Game {
+    /// `ItemData.GetName()` as a string, through `Conv_TextToString`.
+    // limit: the FText reference and the FString buffer the game hands back are never
+    // released (once per item type, a few dozen KB in all); freeing them needs FMemory::Free.
+    fn display_name(&self, item: u64, get_name: &FunctionInfo, to_string: &FunctionInfo, library: u64) -> Option<String> {
+        if !self.r.is_object(item) || !self.is_instance(item, self.item_data_class) || !self.r.is_object(library) {
+            return None;
+        }
+        let text: [u8; 16] = ActionCall::new(get_name).ok()?.returned(item, "TextProperty").ok()?;
+        let mut conv = ActionCall::new(to_string).ok()?;
+        conv.set("InText", "TextProperty", &text).ok()?;
+        let s: [u8; 16] = conv.returned(library, "StrProperty").ok()?;
+        // FString: TCHAR* data, i32 length counting the NUL, i32 capacity.
+        let data = u64::from_le_bytes(s[..8].try_into().ok()?);
+        let len = usize::try_from(i32::from_le_bytes(s[8..12].try_into().ok()?)).ok().filter(|n| (2..=128).contains(n))?;
+        let mut bytes = vec![0u8; (len - 1) * 2];
+        if data == 0 || !dw_core::Memory::read(&MEM, data, &mut bytes) {
+            return None;
+        }
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
+        let name = String::from_utf16_lossy(&units).trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn action_component(&self, component: Option<u64>, outer: u64, class: &str) -> Result<u64, String> {
+        component
+            .filter(|&o| self.r.is_object(o) && self.r.outer_of(o) == Some(outer) && self.r.is_a(o, class))
+            .ok_or_else(|| format!("{class} unavailable"))
+    }
+
+    fn action_function(&self, obj: u64, name: &str) -> Result<FunctionInfo, String> {
+        self.r.class_of(obj).and_then(|c| self.r.find_function(c, name)).filter(|f| self.r.is_object(f.object))
+            .ok_or_else(|| format!("function {name} not found"))
+    }
+
+    fn run_action(&self, p: &Player, action: dw_core::Action) -> Result<ActionReport, String> {
+        use dw_core::Action;
+        match action {
+            Action::AddItem { item, count } => self.add_item(self.action_component(p.backpack, p.pc, BACKPACK_CLASS)?, item, count),
+            Action::UnlockMounts => self.unlock_mounts(self.action_component(p.mount, p.pawn, "DominionMountComponent")?),
+            Action::UnlockRecipes => {
+                let progress = self.action_component(p.progress, p.pc, "ProgressComponent")?;
+                let class = self.recipe_class.ok_or("RecipeData class not found")?;
+                let unlock = self.action_function(progress, "UnlockRecipes")?;
+                self.unlock_assets(progress, class, &unlock, "RecipeDatas", "IsRecipeUnlocked")
+            }
+            Action::UnlockBuildings => self.unlock_buildings(self.action_component(p.progress, p.pc, "ProgressComponent")?),
+            Action::MaxSkills => self.max_skills(self.action_component(p.skills, p.pc, "SkillComponent")?),
+            Action::RevealMap | Action::TeleportToWaypoint | Action::ClearWeather | Action::GrowCrops => world::run(self, p, action),
+            Action::UnlockSpells
+            | Action::UnlockShrines
+            | Action::MaxVendorReputation
+            | Action::UnlockJournal
+            | Action::ActivateKebbitBurrows => progress::run(self, p, action),
+            Action::GearKit { .. } | Action::PhotoMode | Action::EnemyHealthBars => dev::run(self, p, action),
+        }
+    }
+
+    fn add_item(&self, bag: u64, item: u64, count: i32) -> Result<ActionReport, String> {
+        let count = count.clamp(1, 9999);
+        if !self.r.is_object(item) || !self.is_instance(item, self.item_data_class) {
+            return Err("ItemData has unloaded or changed type".into());
+        }
+        let name = self.instance_name(item).ok_or("item asset name unavailable or default object")?;
+        let can_add = self.action_function(bag, "CanAddItemByData")?;
+        let add = self.action_function(bag, "AddItemByData")?;
+        let mut can_add = ActionCall::new(&can_add)?;
+        let mut add = ActionCall::new(&add)?;
+        for call in [&mut can_add, &mut add] {
+            call.set("ItemData", "ObjectProperty", &item.to_le_bytes())?;
+            call.set("Count", "IntProperty", &count.to_le_bytes())?;
+        }
+        add.set("DurabilityPercentage", "FloatProperty", &ITEM_DURABILITY.to_le_bytes())?;
+        add.param("GameplayTags", "StructProperty", None)?; // The zeroed block represents empty tags.
+        if !can_add.returned_bool(bag)? {
+            return Err(format!("CanAddItemByData rejected {count} x {name}"));
+        }
+        let ok = add.returned_bool(bag)?;
+        Ok(ActionReport { ok, changed: if ok { count } else { 0 }, detail: format!("AddItemByData({count} x {name}) returned {ok}") })
+    }
+
+    fn unlock_mounts(&self, mount: u64) -> Result<ActionReport, String> {
+        let check = self.action_function(mount, "IsAnyMountUnlocked")?;
+        let unlock = self.action_function(mount, "SetAllMountsUnlocked")?;
+        let mut check = ActionCall::new(&check)?;
+        let mut unlock = ActionCall::new(&unlock)?;
+        unlock.set("bUnlocked", "BoolProperty", &[1])?;
+        let before = check.returned_bool(mount)?;
+        unlock.call(mount);
+        let after = check.returned_bool(mount)?;
+        Ok(ActionReport {
+            ok: after,
+            changed: i32::from(!before && after),
+            detail: format!("IsAnyMountUnlocked {before} -> {after}"),
+        })
+    }
+
+    fn unlock_buildings(&self, progress: u64) -> Result<ActionReport, String> {
+        let unlock = self.action_function(progress, "UnlockBuildings")?;
+        let control = self.action_function(progress, "UnlockRecipes")?;
+        let offset = self.r.object_array_inner_offset(control.object, "RecipeDatas")
+            .ok_or("BuildingDataRefs inner unavailable: RecipeDatas did not confirm the array inner offset")?;
+        let (inner, property) = self.r.array_inner(unlock.object, "BuildingDataRefs", offset)
+            .ok_or("BuildingDataRefs inner unavailable at the calibrated offset")?;
+        if property.type_name == "StructProperty" {
+            let (name, size) = self.r.struct_property_type(inner).unwrap_or_else(|| ("unknown".into(), property.size));
+            return Err(format!("BuildingDataRefs inner=StructProperty struct={name} size={size:#x}"));
+        }
+        if property.type_name != "ObjectProperty" || property.size != 8 {
+            return Err(format!("BuildingDataRefs inner={} size={:#x}", property.type_name, property.size));
+        }
+        let class = self.building_class.ok_or("BuildingPieceData class not found")?;
+        let mut report = self.unlock_assets(progress, class, &unlock, "BuildingDataRefs", "IsBuildingUnlocked")?;
+        report.detail = format!("BuildingDataRefs inner=ObjectProperty offset={offset:#x}, {}", report.detail);
+        Ok(report)
+    }
+
+    fn unlock_assets(
+        &self, progress: u64, class: u64, unlock: &FunctionInfo, array: &str, query: &str,
+    ) -> Result<ActionReport, String> {
+        let check = self.action_function(progress, query)?;
+        // The query has a single UObject argument, even if its reflected name differs by asset type.
+        let mut inputs = check.params.iter().filter(|p| p.name != "ReturnValue");
+        let Some(input) = inputs.next().filter(|_| inputs.next().is_none()) else {
+            return Err(format!("{query} does not take one asset"));
+        };
+        let mut check = ActionCall::new(&check)?;
+        check.param(&input.name, "ObjectProperty", Some(8))?;
+        check.param("ReturnValue", "BoolProperty", Some(1))?;
+        let mut is_unlocked = |asset: u64| {
+            check.set(&input.name, "ObjectProperty", &asset.to_le_bytes())?;
+            check.returned_bool(progress)
+        };
+        let mut unlock = ActionCall::new(unlock)?;
+        unlock.param(array, "ArrayProperty", Some(16))?;
+        // Only what the save loader can read back: an unknown id makes the next world refuse the character.
+        let saved = self.persistable(class)?;
+        let mut targets = Vec::new();
+        let mut skipped = 0;
+        for asset in self.live_instances(class) {
+            if !saved.contains(&asset) {
+                skipped += 1;
+            } else if !is_unlocked(asset)? {
+                targets.push(asset);
+            }
+        }
+        let requested = i32::try_from(targets.len()).map_err(|_| "too many assets to unlock")?;
+        let mut changed = 0;
+        if requested > 0 {
+            unlock.set(array, "ArrayProperty", &array_param(targets.as_ptr() as u64, requested))?;
+            unlock.call(progress);
+            for asset in targets {
+                if self.r.is_object(asset) && self.is_instance(asset, class) && is_unlocked(asset)? {
+                    changed += 1;
+                }
+            }
+        }
+        Ok(ActionReport {
+            ok: changed == requested,
+            changed,
+            detail: format!("{changed}/{requested} locked assets became unlocked, {skipped} left out (not saveable)"),
+        })
+    }
+
+    /// The `class` assets the save loader knows: values of a `PersistenceIDToDataMap`
+    /// stored under their own `PersistenceID`. Errors instead of returning nothing.
+    fn persistable(&self, class: u64) -> Result<std::collections::HashSet<u64>, String> {
+        let f = self.persist.as_ref().map_err(Clone::clone)?;
+        let mut saved = std::collections::HashSet::new();
+        for subsystem in self.live_instances(f.subsystem_class) {
+            for (id, asset) in dw_core::string_object_map(&MEM, subsystem + f.map) {
+                if self.r.is_object(asset) && self.is_instance(asset, class) && MEM.read_fstring(asset + f.id).as_deref() == Some(&id) {
+                    saved.insert(asset);
+                }
+            }
+        }
+        if saved.is_empty() {
+            return Err("no saveable assets found in PersistenceIDToDataMap; nothing unlocked".into());
+        }
+        Ok(saved)
+    }
+
+    fn max_skills(&self, component: u64) -> Result<ActionReport, String> {
+        let f = self.skill_fields.as_ref().map_err(Clone::clone)?;
+        let subsystem = self.live_instances(f.subsystem_class).next().ok_or("SkillSubsystem instance unavailable")?;
+        let level = self.action_function(component, "GetSkillLevel")?;
+        let needed = self.action_function(subsystem, "GetXPNeededForLevel")?;
+        let notify = self.action_function(component, "OnRep_Skills")?;
+        let mut level = ActionCall::new(&level)?;
+        let mut needed = ActionCall::new(&needed)?;
+        let mut notify = ActionCall::new(&notify)?;
+        let mut get_level = |data: u64| {
+            level.set("SkillData", "ObjectProperty", &data.to_le_bytes())?;
+            level.returned_i32(component)
+        };
+
+        let list = component + f.list;
+        let data = MEM.read_u64(list).ok_or("Skills data unavailable")?;
+        let count = MEM.read_i32(list + 8).ok_or("Skills count unavailable")?;
+        let capacity = MEM.read_i32(list + 12).ok_or("Skills capacity unavailable")?;
+        if !(0..=1024).contains(&count) || count > capacity || (count > 0 && (data == 0 || data & 7 != 0)) {
+            return Err("invalid Skills array header".into());
+        }
+        let end = data.checked_add(count as u64 * f.stride).ok_or("invalid Skills array range")?;
+        // Use aligned words so Unreal can read the copied Skill values through the TArray header.
+        let old: Vec<u64> = (data..end).step_by(8).map(|at| MEM.read_u64(at).ok_or("Skills snapshot unreadable"))
+            .collect::<Result<_, _>>()?;
+        notify.set("PreviousSkills", "ArrayProperty", &array_param(old.as_ptr() as u64, count))?;
+
+        let mut changes = Vec::new();
+        for i in 0..count as u64 {
+            let skill_start = i * f.stride;
+            let &skill = old.get(((skill_start + f.data) / 8) as usize).ok_or("SkillData outside snapshot")?;
+            if !self.r.is_object(skill) || !self.r.is_a(skill, "SkillData") {
+                return Err(format!("invalid SkillData in Skills[{i}]"));
+            }
+            let name = self.instance_name(skill).ok_or("skill asset name unavailable or default object")?;
+            let max = MEM.read_i32(skill + f.max_level).filter(|&n| n > 0).ok_or("invalid SkillData.MaxLevel")?;
+            let before = get_level(skill)?;
+            let mut write = None;
+            if before < max {
+                needed.set("Level", "IntProperty", &max.to_le_bytes())?;
+                let xp = needed.returned_i32(subsystem)?;
+                if xp < 0 {
+                    return Err(format!("GetXPNeededForLevel({max}) returned {xp} for {name}"));
+                }
+                write = Some((data + skill_start + f.xp, xp));
+            }
+            changes.push(SkillChange { data: skill, name, before, max, write });
+        }
+
+        if MEM.read_u64(list) != Some(data) || MEM.read_i32(list + 8) != Some(count) {
+            return Err("Skills array changed while reading levels".into());
+        }
+        let mut write_failed = false;
+        let mut wrote = false;
+        for (at, xp) in changes.iter().filter_map(|skill| skill.write) {
+            let success = crate::mem::write(at, xp);
+            wrote |= success;
+            write_failed |= !success;
+        }
+        if wrote {
+            notify.call(component);
+        }
+        // Keep the PreviousSkills storage alive until the notification returns.
+        drop(old);
+
+        let mut changed = 0;
+        let mut ok = !write_failed;
+        let mut levels = Vec::new();
+        for skill in changes {
+            let after = get_level(skill.data)?;
+            changed += i32::from(after > skill.before);
+            ok &= after >= skill.max;
+            levels.push(format!("{} {} -> {} (max {})", skill.name, skill.before, after, skill.max));
+        }
+        let detail = format!("OnRep_Skills called={wrote} write_failed={write_failed}, skills=[{}]", levels.join(", "));
+        Ok(ActionReport { ok, changed, detail })
     }
 }

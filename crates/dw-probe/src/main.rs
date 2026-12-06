@@ -99,6 +99,9 @@ fn main() {
             p.slots(hex(&args[4]), from, to)
         }
         "class" => p.class(&args[4]),
+        "saveable" => p.saveable(&args[4]),
+        "gear" => p.gear(),
+        "attrs" => p.attrs(),
         other => eprintln!("unknown command {other}"),
     }
 }
@@ -154,6 +157,39 @@ impl Probe<'_> {
         self.fields(pc);
     }
 
+    /// Every FloatAttribute owned by the local pawn or controller, with its BaseValue.
+    fn attrs(&self) {
+        let engine = *self.r.instances_of("GameEngine").first().expect("GameEngine");
+        let mut cur = engine;
+        for (c, f) in [("Engine", "GameViewport"), ("GameViewportClient", "World"), ("World", "OwningGameInstance")] {
+            cur = self.ptr(cur, self.prop(c, f)).expect(f);
+        }
+        let players = self.mem.read_u64(cur + self.prop("GameInstance", "LocalPlayers")).unwrap();
+        let lp = self.ptr(players, 0).expect("LocalPlayers[0]");
+        let pc = self.ptr(lp, self.prop("Player", "PlayerController")).expect("PlayerController");
+        let pawn = self.ptr(pc, self.prop("Controller", "Pawn")).expect("no pawn (not in a world?)");
+        let base = self.prop("FloatAttribute", "BaseValue");
+        let outer_at = self.r.layout.uobject_outer;
+        let mut rows = Vec::new();
+        for i in 0..self.r.object_count().unwrap_or(0) {
+            let Some(o) = self.r.object_at(i) else { continue };
+            let owner = match self.mem.read_u64(o + outer_at) {
+                Some(x) if x == pawn => "pawn",
+                Some(x) if x == pc => "pc",
+                _ => continue,
+            };
+            if self.r.is_a(o, "FloatAttribute") {
+                let class = self.r.class_of(o).and_then(|c| self.r.object_name(c)).unwrap_or("?".into());
+                rows.push((class, owner, o, self.mem.read_f32(o + base).unwrap_or(f32::NAN)));
+            }
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        for (class, owner, o, v) in &rows {
+            println!("{class:48} {owner:4} {o:#x} base={v}");
+        }
+        println!("{} attributes (BaseValue @{base:#x})", rows.len());
+    }
+
     /// Every ObjectProperty of `obj` (class chain) that holds a live object.
     fn fields(&self, obj: u64) {
         let mut c = self.r.class_of(obj);
@@ -191,6 +227,53 @@ impl Probe<'_> {
             let m = d.and_then(|d| self.mem.read_i32(d + max)).unwrap_or(-1);
             let dn = d.and_then(|d| self.r.object_name(d)).unwrap_or("?".into());
             println!("  [{i:3}] {} count={n} max={m} data={dn}", self.label(raw));
+        }
+    }
+
+    /// Live `class` assets the save loader would not find in any PersistenceIDToDataMap.
+    fn saveable(&self, class: &str) {
+        let (map, id, soft) = (
+            self.prop("DominionDataSubsystem", "PersistenceIDToDataMap"),
+            self.prop("DominionDataAsset", "PersistenceID"),
+            self.prop("DominionDataAsset", "bSoftDeleted"),
+        );
+        let mut saved = std::collections::HashSet::new();
+        for s in self.r.instances_of("DominionDataSubsystem") {
+            let entries = dw_core::string_object_map(self.mem, s + map);
+            let ok = entries.iter().filter(|(k, v)| self.mem.read_fstring(v + id).as_deref() == Some(k)).count();
+            println!("{} map slots={} matching={ok}", self.label(s), entries.len());
+            saved.extend(entries.into_iter().map(|(_, v)| v));
+        }
+        let live = self.r.instances_of(class);
+        let out: Vec<_> = live.iter().filter(|o| !saved.contains(o)).collect();
+        println!("{class}: live={} saveable={} left out={}", live.len(), live.len() - out.len(), out.len());
+        for &o in out {
+            let pid = self.mem.read_fstring(o + id).unwrap_or_default();
+            println!("  OUT {} id={pid} soft_deleted={}", self.label(o), self.mem.read_u8(o + soft).unwrap_or(9));
+        }
+    }
+
+    /// The developer gear presets: soft references (0x28 bytes: weak index, serial,
+    /// package FName, asset FName, sub-path FString) and whether each is loaded.
+    fn gear(&self) {
+        let count = self.r.object_count().unwrap_or(0);
+        let Some(settings) = (0..count).filter_map(|i| self.r.object_at(i))
+            .find(|&o| self.r.object_name(o).as_deref() == Some("Default__CheatManagerDeveloperSettings"))
+        else {
+            return println!("Default__CheatManagerDeveloperSettings not found");
+        };
+        println!("settings {}", self.label(settings));
+        for list in ["GearPresets", "KnightGearPresets", "RangerGearPresets", "MageGearPresets"] {
+            let at = settings + self.prop("CheatManagerDeveloperSettings", list);
+            let (data, num) = (self.mem.read_u64(at).unwrap_or(0), self.mem.read_i32(at + 8).unwrap_or(-1));
+            println!("{list}: num={num}");
+            for i in 0..num.clamp(0, 32) as u64 {
+                let e = data + i * 0x28;
+                let name = |o: u64| self.r.name(self.mem.read_u32(e + o).unwrap_or(0), self.mem.read_u32(e + o + 4).unwrap_or(0)).unwrap_or("?".into());
+                let index = self.mem.read_i32(e).unwrap_or(-1);
+                let loaded = self.r.object_at(index).filter(|_| index >= 0).map(|o| self.label(o)).unwrap_or("-".into());
+                println!("  [{i}] {}.{} weak={index} loaded={loaded}", name(8), name(16));
+            }
         }
     }
 

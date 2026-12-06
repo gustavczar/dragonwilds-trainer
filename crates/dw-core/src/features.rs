@@ -28,6 +28,32 @@ pub struct Toggles {
     pub damage_x10: bool,
     /// Recipes at the workbenches and stations cost no materials. Off by default.
     pub free_craft: bool,
+    /// Crafting and station processing finish almost at once. Off by default.
+    pub instant_craft: bool,
+    /// Each craft yields ten times as much. Off by default.
+    pub craft_x10: bool,
+    /// Fly: no gravity; Space rises and Ctrl descends while it is on. Off by default.
+    pub fly: bool,
+    /// Collision off, so the player passes through walls; meant to be used with fly. Off by default.
+    pub noclip: bool,
+    /// Falls never hurt. Off by default.
+    pub no_fall_damage: bool,
+    /// Walking and running twice as fast. Off by default.
+    pub speed_x2: bool,
+    /// Jumps reach about twice as high. Off by default.
+    pub high_jump: bool,
+    /// Lodestone and burrow teleports cost nothing. Off by default.
+    pub free_teleport: bool,
+    /// Equipment and tools do not wear out. Off by default.
+    pub no_durability_loss: bool,
+    /// Every XP gain counts five times. Off by default.
+    pub xp_x5: bool,
+    /// Raises how many skill perks can be active at once. Off by default.
+    pub more_perks: bool,
+    /// Sustenance, hydration and endurance kept full. Off by default.
+    pub no_hunger: bool,
+    /// Enabled [`crate::boosts::BOOSTS`], one bit each (`Boost::bit`). All off by default.
+    pub boosts: u64,
 }
 
 impl Default for Toggles {
@@ -44,6 +70,19 @@ impl Default for Toggles {
             free_build: false,
             damage_x10: false,
             free_craft: false,
+            instant_craft: false,
+            craft_x10: false,
+            fly: false,
+            noclip: false,
+            no_fall_damage: false,
+            speed_x2: false,
+            high_jump: false,
+            free_teleport: false,
+            no_durability_loss: false,
+            xp_x5: false,
+            more_perks: false,
+            no_hunger: false,
+            boosts: 0,
         }
     }
 }
@@ -62,6 +101,19 @@ impl Toggles {
         free_build: false,
         damage_x10: false,
         free_craft: false,
+        instant_craft: false,
+        craft_x10: false,
+        fly: false,
+        noclip: false,
+        no_fall_damage: false,
+        speed_x2: false,
+        high_jump: false,
+        free_teleport: false,
+        no_durability_loss: false,
+        xp_x5: false,
+        more_perks: false,
+        no_hunger: false,
+        boosts: 0,
     };
 }
 
@@ -71,6 +123,34 @@ pub const ONE_HIT_DAMAGE: f32 = 999_999.0;
 /// Longest wait, after a hit, for the game to credit the player before `one_hit`
 /// finishes the target (the credit is what makes it drop loot).
 pub const ONE_HIT_GRACE_SECONDS: f32 = 1.5;
+
+/// Seconds every craft and processing time is lowered to with `instant_craft`
+/// (not 0: the game divides by these times for its progress bars).
+pub const INSTANT_CRAFT_SECONDS: f32 = 0.05;
+
+/// Factor `craft_x10` applies to each recipe's `CraftQuantityMultiplier`.
+pub const CRAFT_YIELD_MULTIPLIER: f32 = 10.0;
+
+/// How many times itself every XP gain counts with `xp_x5` on.
+pub const XP_MULTIPLIER: i32 = 5;
+
+/// XP to add after a skill went from `before` to `after`, so the gain totals
+/// [`XP_MULTIPLIER`] times itself. A loss, no change or overflow adds nothing.
+pub fn extra_xp(before: i32, after: i32) -> i32 {
+    after.checked_sub(before).filter(|&d| d > 0).and_then(|d| d.checked_mul(XP_MULTIPLIER - 1)).unwrap_or(0)
+}
+
+/// Factor `speed_x2` applies to the player's movement speed multiplier.
+pub const SPEED_MULTIPLIER: f32 = 2.0;
+
+/// Factor `high_jump` applies to the player's jump velocity.
+pub const JUMP_MULTIPLIER: f32 = 2.0;
+
+/// Vertical speed (cm/s) `fly` gives while Space or Ctrl is held.
+pub const FLY_VERTICAL_SPEED: f32 = 800.0;
+
+/// How many skill perks `more_perks` lets be active at once.
+pub const MAX_ACTIVE_PERKS: i32 = 99;
 
 /// How many times its own damage a blow deals with `damage_x10` on.
 pub const DAMAGE_MULTIPLIER: f32 = 10.0;
@@ -95,10 +175,22 @@ pub enum Feature {
     ZeroWeight,
     FreeBuild,
     FreeCraft,
+    InstantCraft,
+    CraftX10,
+    Fly,
+    Noclip,
+    NoFallDamage,
+    SpeedX2,
+    HighJump,
+    FreeTeleport,
+    NoDurabilityLoss,
+    XpX5,
+    MorePerks,
+    NoHunger,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 11] = [
+    pub const ALL: [Feature; 23] = [
         Feature::FreeRunes,
         Feature::NoCooldown,
         Feature::FillSlots,
@@ -110,6 +202,18 @@ impl Feature {
         Feature::ZeroWeight,
         Feature::FreeBuild,
         Feature::FreeCraft,
+        Feature::InstantCraft,
+        Feature::CraftX10,
+        Feature::Fly,
+        Feature::Noclip,
+        Feature::NoFallDamage,
+        Feature::SpeedX2,
+        Feature::HighJump,
+        Feature::FreeTeleport,
+        Feature::NoDurabilityLoss,
+        Feature::XpX5,
+        Feature::MorePerks,
+        Feature::NoHunger,
     ];
 
     pub fn label(self, lang: Lang) -> &'static str {
@@ -136,6 +240,30 @@ impl Feature {
             (Feature::FreeBuild, Lang::PtBr) => "Construção livre (sem materiais)",
             (Feature::FreeCraft, Lang::En) => "Free crafting (no materials)",
             (Feature::FreeCraft, Lang::PtBr) => "Craft livre (sem materiais)",
+            (Feature::InstantCraft, Lang::En) => "Instant crafting",
+            (Feature::InstantCraft, Lang::PtBr) => "Craft instantâneo",
+            (Feature::CraftX10, Lang::En) => "Crafting yield x10",
+            (Feature::CraftX10, Lang::PtBr) => "Craft rende 10x",
+            (Feature::Fly, Lang::En) => "Fly (Space rises, Ctrl descends)",
+            (Feature::Fly, Lang::PtBr) => "Voar (Espaço sobe, Ctrl desce)",
+            (Feature::Noclip, Lang::En) => "Walk through walls (with fly)",
+            (Feature::Noclip, Lang::PtBr) => "Atravessar paredes (com voo)",
+            (Feature::NoFallDamage, Lang::En) => "No fall damage",
+            (Feature::NoFallDamage, Lang::PtBr) => "Sem dano de queda",
+            (Feature::SpeedX2, Lang::En) => "Move speed x2",
+            (Feature::SpeedX2, Lang::PtBr) => "Velocidade x2",
+            (Feature::HighJump, Lang::En) => "High jump",
+            (Feature::HighJump, Lang::PtBr) => "Pulo alto",
+            (Feature::FreeTeleport, Lang::En) => "Free lodestone teleports",
+            (Feature::FreeTeleport, Lang::PtBr) => "Teleporte grátis nas lodestones",
+            (Feature::NoDurabilityLoss, Lang::En) => "No durability loss",
+            (Feature::NoDurabilityLoss, Lang::PtBr) => "Sem desgaste de equipamento",
+            (Feature::XpX5, Lang::En) => "XP x5",
+            (Feature::XpX5, Lang::PtBr) => "XP x5",
+            (Feature::MorePerks, Lang::En) => "More active perks",
+            (Feature::MorePerks, Lang::PtBr) => "Mais perks ativos",
+            (Feature::NoHunger, Lang::En) => "No hunger, thirst or tiredness",
+            (Feature::NoHunger, Lang::PtBr) => "Sem fome, sede ou cansaço",
         }
     }
 
@@ -152,6 +280,18 @@ impl Feature {
             Feature::ZeroWeight => t.zero_weight,
             Feature::FreeBuild => t.free_build,
             Feature::FreeCraft => t.free_craft,
+            Feature::InstantCraft => t.instant_craft,
+            Feature::CraftX10 => t.craft_x10,
+            Feature::Fly => t.fly,
+            Feature::Noclip => t.noclip,
+            Feature::NoFallDamage => t.no_fall_damage,
+            Feature::SpeedX2 => t.speed_x2,
+            Feature::HighJump => t.high_jump,
+            Feature::FreeTeleport => t.free_teleport,
+            Feature::NoDurabilityLoss => t.no_durability_loss,
+            Feature::XpX5 => t.xp_x5,
+            Feature::MorePerks => t.more_perks,
+            Feature::NoHunger => t.no_hunger,
         }
     }
 
@@ -168,7 +308,27 @@ impl Feature {
             Feature::ZeroWeight => t.zero_weight = on,
             Feature::FreeBuild => t.free_build = on,
             Feature::FreeCraft => t.free_craft = on,
+            Feature::InstantCraft => t.instant_craft = on,
+            Feature::CraftX10 => t.craft_x10 = on,
+            Feature::Fly => t.fly = on,
+            Feature::Noclip => t.noclip = on,
+            Feature::NoFallDamage => t.no_fall_damage = on,
+            Feature::SpeedX2 => t.speed_x2 = on,
+            Feature::HighJump => t.high_jump = on,
+            Feature::FreeTeleport => t.free_teleport = on,
+            Feature::NoDurabilityLoss => t.no_durability_loss = on,
+            Feature::XpX5 => t.xp_x5 = on,
+            Feature::MorePerks => t.more_perks = on,
+            Feature::NoHunger => t.no_hunger = on,
         }
+    }
+
+    /// Shown in the panel's World tab instead of the Features tab.
+    pub fn world(self) -> bool {
+        matches!(
+            self,
+            Feature::Fly | Feature::Noclip | Feature::NoFallDamage | Feature::SpeedX2 | Feature::HighJump | Feature::FreeTeleport | Feature::NoDurabilityLoss
+        )
     }
 }
 
@@ -295,6 +455,14 @@ mod tests {
     }
 
     #[test]
+    fn extra_xp_makes_the_gain_five_times_itself() {
+        assert_eq!(extra_xp(1000, 1010), 40, "10 gained, 40 more = 50 in all");
+        assert_eq!(extra_xp(1000, 1000), 0, "no gain adds nothing");
+        assert_eq!(extra_xp(1000, 900), 0, "a reset adds nothing");
+        assert_eq!(extra_xp(0, i32::MAX), 0, "overflow adds nothing");
+    }
+
+    #[test]
     fn settings_saved_before_a_new_feature_get_its_default() {
         let t: Toggles = serde_json::from_str(r#"{"free_runes": false}"#).unwrap();
         assert!(!t.free_runes, "saved choice kept");
@@ -307,6 +475,9 @@ mod tests {
         assert!(!Toggles::default().free_build);
         assert!(!Toggles::default().damage_x10);
         assert!(!Toggles::default().free_craft);
+        assert!(!Toggles::default().instant_craft);
+        assert!(!Toggles::default().craft_x10);
+        assert!(Feature::ALL.iter().filter(|f| f.world()).all(|f| !f.get(&Toggles::default())), "world switches start off");
         let t: Toggles = serde_json::from_str("{}").unwrap();
         assert_eq!(t, Toggles::default(), "missing keys fall back to defaults");
     }
