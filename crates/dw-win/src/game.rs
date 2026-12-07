@@ -22,7 +22,10 @@ mod boosts_attr;
 mod boosts_field;
 mod dev;
 mod progress;
+mod spawn;
 mod world;
+
+pub use spawn::{ai_classes, player_position};
 
 static MEM: InProcess = InProcess;
 static GAME: OnceLock<Game> = OnceLock::new();
@@ -634,6 +637,7 @@ pub fn tick() {
     progress::pass(g, &p, &t);
     boosts_attr::pass(g, &p, &t);
     boosts_field::pass(g, &p, &t);
+    spawn::pass(g, &p, &t);
     run_next_action(g, Some(&p));
 }
 
@@ -978,6 +982,7 @@ pub fn weights_pass() {
         }
     }
     catalog.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.data.cmp(&b.data)));
+    spawn::catalog(g);
     if let Ok(mut items) = ITEMS.lock() {
         *items = catalog;
     }
@@ -1315,6 +1320,7 @@ impl Game {
             | Action::UnlockJournal
             | Action::ActivateKebbitBurrows => progress::run(self, p, action),
             Action::GearKit { .. } | Action::PhotoMode | Action::EnemyHealthBars => dev::run(self, p, action),
+            Action::SpawnAi { .. } | Action::ClearAiNearby { .. } => spawn::run(self, p, action),
         }
     }
 

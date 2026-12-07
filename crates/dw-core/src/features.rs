@@ -52,6 +52,10 @@ pub struct Toggles {
     pub more_perks: bool,
     /// Sustenance, hydration and endurance kept full. Off by default.
     pub no_hunger: bool,
+    /// The game's AI director stops spawning wildlife and enemies (`AiDirector.EnableDynamicSpawn`). Off by default.
+    pub no_wild_spawns: bool,
+    /// Monsters that enter a saved safe zone ([`crate::spawn::Zone`]) are removed. Off by default.
+    pub safe_zones: bool,
     /// Enabled [`crate::boosts::BOOSTS`], one bit each (`Boost::bit`). All off by default.
     pub boosts: u64,
 }
@@ -82,6 +86,8 @@ impl Default for Toggles {
             xp_x5: false,
             more_perks: false,
             no_hunger: false,
+        no_wild_spawns: false,
+        safe_zones: false,
             boosts: 0,
         }
     }
@@ -113,6 +119,8 @@ impl Toggles {
         xp_x5: false,
         more_perks: false,
         no_hunger: false,
+        no_wild_spawns: false,
+        safe_zones: false,
         boosts: 0,
     };
 }
@@ -187,10 +195,12 @@ pub enum Feature {
     XpX5,
     MorePerks,
     NoHunger,
+    NoWildSpawns,
+    SafeZones,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 23] = [
+    pub const ALL: [Feature; 25] = [
         Feature::FreeRunes,
         Feature::NoCooldown,
         Feature::FillSlots,
@@ -214,6 +224,8 @@ impl Feature {
         Feature::XpX5,
         Feature::MorePerks,
         Feature::NoHunger,
+        Feature::NoWildSpawns,
+        Feature::SafeZones,
     ];
 
     pub fn label(self, lang: Lang) -> &'static str {
@@ -264,6 +276,10 @@ impl Feature {
             (Feature::MorePerks, Lang::PtBr) => "Mais perks ativos",
             (Feature::NoHunger, Lang::En) => "No hunger, thirst or tiredness",
             (Feature::NoHunger, Lang::PtBr) => "Sem fome, sede ou cansaço",
+            (Feature::NoWildSpawns, Lang::En) => "No monster spawns",
+            (Feature::NoWildSpawns, Lang::PtBr) => "Sem spawn de monstros",
+            (Feature::SafeZones, Lang::En) => "Monster-free zones",
+            (Feature::SafeZones, Lang::PtBr) => "Zonas sem monstros",
         }
     }
 
@@ -292,6 +308,8 @@ impl Feature {
             Feature::XpX5 => t.xp_x5,
             Feature::MorePerks => t.more_perks,
             Feature::NoHunger => t.no_hunger,
+            Feature::NoWildSpawns => t.no_wild_spawns,
+            Feature::SafeZones => t.safe_zones,
         }
     }
 
@@ -320,6 +338,8 @@ impl Feature {
             Feature::XpX5 => t.xp_x5 = on,
             Feature::MorePerks => t.more_perks = on,
             Feature::NoHunger => t.no_hunger = on,
+            Feature::NoWildSpawns => t.no_wild_spawns = on,
+            Feature::SafeZones => t.safe_zones = on,
         }
     }
 

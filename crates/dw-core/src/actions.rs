@@ -39,6 +39,12 @@ pub enum Action {
     PhotoMode,
     /// Enemy health bars shown or hidden (developer switch).
     EnemyHealthBars,
+    /// Spawn `count` (1..=[`crate::spawn::MAX_SPAWN_COUNT`]) creatures of the AI class `class`
+    /// ([`crate::AiEntry::class`]) at power level `level`, a few metres in front of the player.
+    SpawnAi { class: u64, count: u8, level: i32 },
+    /// Remove every monster within `radius_m` metres of the player (no loot, no corpse).
+    /// Creatures the trainer spawned this session are removed too.
+    ClearAiNearby { radius_m: u16 },
 }
 
 impl Action {
@@ -46,7 +52,13 @@ impl Action {
     pub fn permanent(self) -> bool {
         !matches!(
             self,
-            Action::AddItem { .. } | Action::TeleportToWaypoint | Action::ClearWeather | Action::PhotoMode | Action::EnemyHealthBars
+            Action::AddItem { .. }
+                | Action::TeleportToWaypoint
+                | Action::ClearWeather
+                | Action::PhotoMode
+                | Action::EnemyHealthBars
+                | Action::SpawnAi { .. }
+                | Action::ClearAiNearby { .. }
         )
     }
 }

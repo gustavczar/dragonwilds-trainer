@@ -53,6 +53,8 @@ from a small panel. No launcher, no installer, nothing running outside the game.
 | Free lodestone teleports | off | Lodestones and burrows cost nothing. *(testing)* |
 | XP x5 | off | Every XP gain counts five times. *(testing)* |
 | More active perks | off | Raises how many perks can be active at once. *(testing)* |
+| No monster spawns | off | The game stops spawning new wild monsters; turning it off puts spawning back as it was. *(testing)* |
+| Monster-free zones | off | Monsters that enter one of your zones disappear. Create zones in the **Spawn** view. *(testing)* |
 
 ### Boosts
 
@@ -86,6 +88,15 @@ health bars. Unlocks are permanent: the trainer backs up your save to `dw-traine
 in each session, and it only unlocks what the game can load back from the save.
 
 Known issue: **Clear weather** does not change the weather yet.
+
+## Spawn
+
+*(testing)* In **Spawn**, pick a creature from the list (with search), how many (1 to 10) and its level (1 to 10):
+they appear a few metres in front of you. The list only shows creatures the game has already loaded around you,
+so it fills as you explore. **Remove monsters nearby** clears every monster within the radius you choose (5 to 200 m),
+with no loot. **Create zone here** saves your position and a radius as a monster-free zone; with the
+**Monster-free zones** switch on, monsters that walk into a zone disappear. Zones are kept in `settings.json`,
+not in the save. Mounts, NPCs, vendors, companions and pets are never removed.
 
 ## Install
 

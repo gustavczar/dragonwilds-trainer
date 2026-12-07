@@ -2,7 +2,7 @@
 
 use dw_core::catalog;
 use dw_core::features::Lang;
-use dw_core::Toggles;
+use dw_core::{Toggles, Zone};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
@@ -44,6 +44,8 @@ pub struct Settings {
     pub lang: Lang,
     pub profiles: Vec<Profile>,
     pub hotkeys: Vec<Hotkey>,
+    /// Monster-free zones, enforced while `toggles.safe_zones` is on.
+    pub zones: Vec<Zone>,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             lang: if primary == LANG_PORTUGUESE { Lang::PtBr } else { Lang::En },
             profiles: Vec::new(),
             hotkeys: Vec::new(),
+            zones: Vec::new(),
         }
     }
 }
@@ -80,6 +83,11 @@ pub fn get() -> Settings {
 /// The game thread reads this 4x a second: copies the switches only.
 pub fn toggles() -> Toggles {
     with(|s| s.toggles)
+}
+
+/// The game thread reads this with the switches: the saved monster-free zones.
+pub fn zones() -> Vec<Zone> {
+    with(|s| s.zones.clone())
 }
 
 /// Stores new settings and writes them to disk.

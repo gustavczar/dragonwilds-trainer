@@ -159,6 +159,7 @@ const fn b(id: &'static str, bit: u8, cat: Cat, tags: &'static [Tag]) -> Entry {
 const HOST: &[Tag] = &[Tag::Host];
 const TEST: &[Tag] = &[Tag::Testing];
 const SAVE_TEST: &[Tag] = &[Tag::Save, Tag::Testing];
+const HOST_TEST: &[Tag] = &[Tag::Host, Tag::Testing];
 const NONE: &[Tag] = &[];
 
 /// Every switch, in panel order within each category.
@@ -181,6 +182,8 @@ pub const ENTRIES: &[Entry] = &[
     b("stealth", 4, Cat::Combat, TEST),
     f("free_runes", Feature::FreeRunes, Cat::Combat, NONE, ["Free runes", "The rune pouch stays full.", "Runas grátis", "A bolsa de runas fica sempre cheia."]),
     f("no_cooldown", Feature::NoCooldown, Cat::Combat, NONE, ["No cooldown", "Spells are ready right after casting.", "Sem cooldown", "Magias ficam prontas logo depois de usadas."]),
+    f("no_wild_spawns", Feature::NoWildSpawns, Cat::Combat, HOST_TEST, ["No monster spawns", "The world stops spawning wildlife and enemies.", "Sem spawn de monstros", "O mundo para de criar animais e inimigos."]),
+    f("safe_zones", Feature::SafeZones, Cat::Combat, HOST_TEST, ["Monster-free zones", "Monsters inside your saved zones vanish.", "Zonas sem monstros", "Monstros dentro das suas zonas somem."]),
     // Gathering
     b("fast_swing", 10, Cat::Gathering, TEST),
     b("extra_ore", 11, Cat::Gathering, TEST),

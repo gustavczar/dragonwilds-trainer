@@ -13,9 +13,11 @@ pub mod features;
 pub mod layout;
 pub mod memory;
 pub mod reflection;
+pub mod spawn;
 
 pub use actions::{Action, ItemEntry, Outcome};
 pub use features::Toggles;
 pub use layout::Layout;
 pub use memory::{string_object_map, Memory, MemoryExt};
 pub use reflection::{FunctionInfo, PropertyInfo, Reflection, TypeDump};
+pub use spawn::{AiEntry, Zone};

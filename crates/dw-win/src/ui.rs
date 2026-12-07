@@ -6,9 +6,10 @@
 use crate::{backup, game, hotkeys, settings};
 use dw_core::catalog::{self, Cat, Entry, Tag, ENTRIES};
 use dw_core::features::Lang;
-use dw_core::{Action, ItemEntry, Toggles};
+use dw_core::spawn::{LEVELS, MAX_SPAWN_COUNT, RADIUS_M, UNITS_PER_METRE};
+use dw_core::{Action, ItemEntry, Toggles, Zone};
 use hudhook::imgui::{Condition, Context, FontConfig, FontGlyphRanges, FontSource, Io, Key, MouseButton,
-    ProgressBar, StyleColor, StyleVar, Ui, WindowFlags};
+    ProgressBar, SliderFlags, StyleColor, StyleVar, Ui, WindowFlags};
 use hudhook::{ImguiRenderLoop, MessageFilter, RenderContext};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -134,21 +135,47 @@ struct ItemRow {
     search_name: String,
 }
 
+struct SpawnControls {
+    search: String,
+    selected_class: Option<u64>,
+    count: u8,
+    level: i32,
+    clear_radius: u16,
+    zone_name: String,
+    zone_radius: u16,
+}
+
+impl Default for SpawnControls {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            selected_class: None,
+            count: 1,
+            level: *LEVELS.start(),
+            clear_radius: 30,
+            zone_name: String::new(),
+            zone_radius: 30,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActionView {
     World,
     Items,
+    Spawn,
     Unlock,
     Dev,
 }
 
 impl ActionView {
-    const ALL: [Self; 4] = [Self::World, Self::Items, Self::Unlock, Self::Dev];
+    const ALL: [Self; 5] = [Self::World, Self::Items, Self::Spawn, Self::Unlock, Self::Dev];
 
     fn label(self, lang: Lang) -> &'static str {
         let (en, pt) = match self {
             Self::World => ("World", "Mundo"),
             Self::Items => ("Items", "Itens"),
+            Self::Spawn => ("Spawn", "Spawn"),
             Self::Unlock => ("Unlock", "Desbloquear"),
             Self::Dev => ("Dev", "Dev"),
         };
@@ -189,7 +216,7 @@ fn actions(view: ActionView) -> &'static [ActionRow] {
             ActionRow(Action::ClearWeather, "Clear weather", "Tempo limpo", "Sunny now, and the weather stops changing.", "Sol agora, e o clima para de mudar."),
             ActionRow(Action::GrowCrops, "Grow crops now", "Crescer plantação agora", "Nearby crops finish growing.", "Toda plantação próxima termina de crescer."),
         ],
-        ActionView::Items => &[],
+        ActionView::Items | ActionView::Spawn => &[],
         ActionView::Unlock => &[
             ActionRow(Action::UnlockMounts, "Unlock mounts", "Desbloquear montarias", "Every mount becomes available.", "Todas as montarias ficam disponíveis."),
             ActionRow(Action::UnlockRecipes, "Unlock recipes", "Desbloquear receitas", "Only recipes the save recognizes.", "Só as receitas que o save reconhece."),
@@ -234,6 +261,7 @@ pub struct Panel {
     item_search: String,
     selected_item: Option<u64>,
     item_quantity: i32,
+    spawn: SpawnControls,
     pending_unlock: Option<Action>,
     backup_error: Option<String>,
     /// Gear preset tier picked in the Dev tab (0 until touched, shown as 1).
@@ -331,6 +359,142 @@ impl Panel {
         }
     }
 
+    fn spawn_view(&mut self, ui: &Ui, s: &mut settings::Settings) -> bool {
+        let lang = s.lang;
+        let k = self.scale;
+        self.group_label(ui, localized(lang, "Creatures", "Criaturas"));
+        ui.set_next_item_width(-1.0);
+        ui.input_text("##creature-search", &mut self.spawn.search)
+            .hint(localized(lang, "Search creatures", "Buscar criaturas"))
+            .build();
+        let classes = game::ai_classes();
+        if self.spawn.selected_class.is_some_and(|class| !classes.iter().any(|entry| entry.class == class)) {
+            self.spawn.selected_class = None;
+        }
+        if classes.is_empty() {
+            self.empty_message(ui, localized(lang,
+                "No creatures loaded yet. The list fills as the game loads creatures around you.",
+                "Nenhuma criatura carregada ainda. A lista enche conforme o jogo carrega criaturas perto de você."));
+        } else {
+            let search = catalog::fold(self.spawn.search.trim());
+            let height = 6.0 * ui.text_line_height_with_spacing();
+            ui.child_window("##creature-list").size([0.0, height]).border(true).build(|| {
+                let mut found = false;
+                for entry in &classes {
+                    let label = entry.label();
+                    if !search.is_empty() && !catalog::fold(&label).contains(&search)
+                        && !catalog::fold(&entry.name).contains(&search)
+                    {
+                        continue;
+                    }
+                    found = true;
+                    let _id = ui.push_id_usize(entry.class as usize);
+                    if ui.selectable_config(&label).selected(self.spawn.selected_class == Some(entry.class)).build() {
+                        self.spawn.selected_class = Some(entry.class);
+                    }
+                    if ui.is_item_hovered() {
+                        ui.tooltip_text(&entry.name);
+                    }
+                }
+                if !found {
+                    ui.text_colored(TEXT_OFF, localized(lang, "No matching creatures", "Nenhuma criatura encontrada"));
+                }
+            });
+        }
+
+        ui.set_next_item_width(80.0 * k);
+        ui.slider_config(localized(lang, "Count###spawn-count", "Quantidade###spawn-count"), 1, MAX_SPAWN_COUNT)
+            .flags(SliderFlags::ALWAYS_CLAMP).build(&mut self.spawn.count);
+        ui.same_line();
+        ui.set_next_item_width(80.0 * k);
+        ui.slider_config(localized(lang, "Level###spawn-level", "Nível###spawn-level"), *LEVELS.start(), *LEVELS.end())
+            .flags(SliderFlags::ALWAYS_CLAMP).build(&mut self.spawn.level);
+        ui.same_line();
+        {
+            let _disabled = ui.begin_disabled(self.spawn.selected_class.is_none());
+            if let (true, Some(class)) = (ui.button(ActionView::Spawn.label(lang)), self.spawn.selected_class) {
+                game::request(Action::SpawnAi { class, count: self.spawn.count, level: self.spawn.level });
+            }
+        }
+
+        ui.separator();
+        ui.set_next_item_width(110.0 * k);
+        radius_control(ui, localized(lang, "Radius###clear-radius", "Raio###clear-radius"), &mut self.spawn.clear_radius);
+        ui.same_line();
+        if ui.button(localized(lang, "Remove monsters nearby", "Remover monstros perto")) {
+            game::request(Action::ClearAiNearby { radius_m: self.spawn.clear_radius });
+        }
+        self.action_outcome(ui, lang, Some(ActionView::Spawn));
+
+        ui.separator();
+        self.spawn_zones(ui, s)
+    }
+
+    fn spawn_zones(&mut self, ui: &Ui, s: &mut settings::Settings) -> bool {
+        let lang = s.lang;
+        let mut changed = false;
+        self.group_label(ui, localized(lang, "Zones", "Zonas"));
+        for id in ["no_wild_spawns", "safe_zones"] {
+            if let Some(entry) = catalog::find(id) {
+                changed |= self.switch_row(ui, s, entry);
+            }
+        }
+
+        ui.spacing();
+        let default_name = format!("{} {}", localized(lang, "Zone", "Zona"), s.zones.len() + 1);
+        ui.set_next_item_width(-1.0);
+        ui.input_text("##zone-name", &mut self.spawn.zone_name).hint(&default_name).build();
+        ui.set_next_item_width(110.0 * self.scale);
+        radius_control(ui, localized(lang, "Radius###zone-radius", "Raio###zone-radius"), &mut self.spawn.zone_radius);
+        ui.same_line();
+        let position = game::player_position();
+        {
+            let _disabled = ui.begin_disabled(position.is_none());
+            if let (true, Some(center)) = (ui.button(localized(lang, "Create zone here", "Criar zona aqui")), position) {
+                let name = self.spawn.zone_name.trim();
+                let name = if name.is_empty() { default_name } else { name.to_owned() };
+                s.zones.push(Zone { name, center, radius_m: f32::from(self.spawn.zone_radius) });
+                self.spawn.zone_name.clear();
+                changed = true;
+            }
+        }
+
+        if !s.zones.is_empty() && !s.toggles.safe_zones {
+            ui.text_colored(TEXT_OFF, localized(lang,
+                "Turn on Monster-free zones to activate your zones.",
+                "Ligue Zonas sem monstros para ativar suas zonas."));
+        }
+        let mut deleted = None;
+        for (index, zone) in s.zones.iter().enumerate() {
+            ui.separator();
+            let _id = ui.push_id_usize(index);
+            if ui.button("×##delete-zone") {
+                deleted = Some(index);
+            }
+            if ui.is_item_hovered() {
+                ui.tooltip_text(localized(lang, "Delete zone", "Excluir zona"));
+            }
+            ui.same_line();
+            ui.text_wrapped(&zone.name);
+            let radius = localized(lang, "Radius", "Raio");
+            let mut details = format!("{radius} {} m", zone.radius_m);
+            if let Some(p) = position {
+                let distance = (p[0] - zone.center[0]).hypot(p[1] - zone.center[1]) / UNITS_PER_METRE;
+                let label = localized(lang, "Distance", "Distância");
+                details.push_str(&format!(" · {label} {distance:.1} m"));
+                if zone.contains(p) {
+                    details.push_str(localized(lang, " · Inside", " · Dentro"));
+                }
+            }
+            let _color = ui.push_style_color(StyleColor::Text, TEXT_OFF);
+            ui.text_wrapped(details);
+        }
+        if let Some(index) = deleted {
+            s.zones.remove(index);
+            changed = true;
+        }
+        changed
+    }
 
     fn select_view(&mut self, view: View) {
         self.view = view;
@@ -484,7 +648,7 @@ impl Panel {
                 }
             }
             if !actions_found.is_empty() {
-                self.action_outcome(ui, s.lang);
+                self.action_outcome(ui, s.lang, None);
             }
             return changed;
         }
@@ -518,6 +682,7 @@ impl Panel {
                     changed |= self.switch_row(ui, s, entry);
                 }
             }
+            View::Actions(ActionView::Spawn) => changed |= self.spawn_view(ui, s),
             View::Actions(view) => {
                 if view == ActionView::Items {
                     self.items_view(ui, s.lang);
@@ -531,7 +696,7 @@ impl Panel {
                 for row in actions(view) {
                     self.action_row(ui, s.lang, row);
                 }
-                self.action_outcome(ui, s.lang);
+                self.action_outcome(ui, s.lang, Some(view));
             }
         }
         changed
@@ -712,12 +877,15 @@ impl Panel {
         });
     }
 
-    fn action_outcome(&self, ui: &Ui, lang: Lang) {
-        if let Some(error) = &self.backup_error {
+    fn action_outcome(&self, ui: &Ui, lang: Lang, view: Option<ActionView>) {
+        let spawn = view == Some(ActionView::Spawn);
+        if let Some(error) = self.backup_error.as_ref().filter(|_| !spawn) {
             let _color = ui.push_style_color(StyleColor::Text, RED);
             ui.text_wrapped(format!("{}: {error}", localized(lang, "Backup failed", "Falha no backup")));
         }
-        if let Some(outcome) = game::last_outcome() {
+        if let Some(outcome) = game::last_outcome().filter(|outcome|
+            !spawn || matches!(outcome.action, Action::SpawnAi { .. } | Action::ClearAiNearby { .. }))
+        {
             if outcome.ok {
                 ui.text_colored(MOSS, format!("{}: {}", localized(lang, "Done", "Pronto"), outcome.changed));
             } else {
@@ -725,6 +893,11 @@ impl Panel {
             }
         }
     }
+}
+
+fn radius_control(ui: &Ui, label: &str, radius: &mut u16) {
+    ui.slider_config(label, *RADIUS_M.start() as u16, *RADIUS_M.end() as u16)
+        .display_format("%u m").flags(SliderFlags::ALWAYS_CLAMP).build(radius);
 }
 
 fn on_entries(toggles: &Toggles) -> impl Iterator<Item = &'static Entry> + '_ {
@@ -1327,6 +1500,14 @@ mod tests {
             panel.select_view(view);
             let _ = panel.panel_window(ctx.new_frame(), &mut s, WindowFlags::empty(), false);
             assert!(ctx.render().total_vtx_count > 0);
+        }
+        panel.select_view(View::Actions(ActionView::Spawn));
+        s.zones.push(Zone { name: "Base".into(), center: [0.0; 3], radius_m: 30.0 });
+        for lang in [Lang::PtBr, Lang::En] {
+            s.lang = lang;
+            assert!(!panel.panel_window(ctx.new_frame(), &mut s, WindowFlags::empty(), false));
+            assert!(ctx.render().total_vtx_count > 0);
+            assert_eq!(s.zones.len(), 1);
         }
         for entry in ENTRIES.iter().take(8) {
             entry.set(&mut s.toggles, true);

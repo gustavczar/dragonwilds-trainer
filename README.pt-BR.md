@@ -53,6 +53,8 @@ as funções num painel pequeno. Sem launcher, sem instalador, nada rodando fora
 | Teleporte grátis nas lodestones | desligada | Lodestones e tocas não cobram. *(em teste)* |
 | XP x5 | desligada | Todo ganho de XP conta cinco vezes. *(em teste)* |
 | Mais perks ativos | desligada | Aumenta quantos perks ficam ativos ao mesmo tempo. *(em teste)* |
+| Sem spawn de monstros | desligada | O jogo para de criar monstros novos; ao desligar, o spawn volta como estava. *(em teste)* |
+| Zonas sem monstros | desligada | Monstro que entra numa das suas zonas some. As zonas são criadas na vista **Spawn**. *(em teste)* |
 
 ### Boosts
 
@@ -86,6 +88,15 @@ permanentes: o trainer faz um backup do save em `dw-trainer\backups\` antes do p
 desbloqueia o que o jogo consegue carregar de volta do save.
 
 Problema conhecido: o **Tempo limpo** ainda não muda o clima.
+
+## Spawn
+
+*(em teste)* Em **Spawn**, escolha uma criatura na lista (com busca), a quantidade (1 a 10) e o nível (1 a 10):
+ela aparece alguns metros à sua frente. A lista só mostra criaturas que o jogo já carregou perto de você, então
+ela enche conforme você explora. **Remover monstros perto** tira todos os monstros no raio escolhido (5 a 200 m),
+sem loot. **Criar zona aqui** salva a sua posição e um raio como zona sem monstros; com a função
+**Zonas sem monstros** ligada, monstro que entra na zona some. As zonas ficam no `settings.json`, não no save.
+Montarias, NPCs, vendedores, companheiros e pets nunca são removidos.
 
 ## Instalação
 
